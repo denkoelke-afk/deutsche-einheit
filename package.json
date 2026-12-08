@@ -1,0 +1,17 @@
+{
+  "name": "anonchat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Anonymer Discord-ähnlicher Chat, Zugang nur per Discord-Login + Whitelist",
+  "main": "server.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
