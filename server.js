@@ -59,7 +59,13 @@ const MAX_UPLOAD = Math.floor(CFG.maxUploadMb * 1024 * 1024);
 const DAY = 24 * 60 * 60 * 1000;
 const REACTIONS = ['👍', '👎', '😂', '❤️', '🔥', '😮', '😢', '🎉', '💀', '👀', '🤡', '✅'];
 const UPLOAD_DIR = path.join(CFG.dataDir, 'uploads');
-const PUBLIC_DIR = path.join(__dirname, 'public');
+// Website-Dateien liegen normalerweise in ./public – falls sie flach neben server.js
+// hochgeladen wurden, werden sie auch dort gefunden.
+const PUBLIC_DIR = fs.existsSync(path.join(__dirname, 'public', 'login.html'))
+  ? path.join(__dirname, 'public')
+  : __dirname;
+// Nur diese Dateien werden ausgeliefert (nie server.js, .env usw.)
+const STATIC_FILES = new Set(['app.js', 'style.css', 'icon.svg']);
 
 // Discord-ID -> anonymer, nicht umkehrbarer Schlüssel (ohne APP_SECRET).
 // In der Datenbank steht NIE eine Discord-ID oder ein Discord-Name.
@@ -651,7 +657,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && p.startsWith('/static/')) {
       const name = p.slice('/static/'.length);
-      if (!/^[a-z0-9_-]+\.(css|js|svg|png)$/i.test(name)) return infoPage(res, 404, 'Nicht gefunden', '');
+      if (!STATIC_FILES.has(name)) return infoPage(res, 404, 'Nicht gefunden', '');
       return serveFile(res, path.join(PUBLIC_DIR, name));
     }
     if (req.method === 'GET' && p === '/login') return handleLogin(req, res);
