@@ -1,0 +1,10 @@
+# /etc/caddy/Caddyfile
+# Caddy holt sich automatisch ein HTTPS-Zertifikat. Domain anpassen!
+chat.deinedomain.de {
+	# Keine Zugriffslogs = keine IPs auf der Platte
+	log {
+		output discard
+	}
+	encode gzip
+	reverse_proxy 127.0.0.1:3000
+}

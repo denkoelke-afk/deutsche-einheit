@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Chat</title>
+  <link rel="icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body class="app">
+  <!-- Linke Spalte: Channels -->
+  <nav id="sidebar" class="sidebar">
+    <header class="sidebar-head">
+      <span id="appName">Chat</span>
+    </header>
+    <div class="channel-section">
+      <span>Text-Channels</span>
+      <button id="btnNewChannel" class="icon-btn" title="Channel erstellen" aria-label="Channel erstellen">＋</button>
+    </div>
+    <ul id="channelList" class="channel-list"></ul>
+    <footer class="user-panel">
+      <div class="avatar" id="meAvatar"></div>
+      <div class="user-panel-name">
+        <strong id="meNick">…</strong>
+        <span class="small" id="connState">verbinde…</span>
+      </div>
+      <button id="btnNick" class="icon-btn" title="Nickname ändern" aria-label="Nickname ändern">✎</button>
+      <button id="btnNotify" class="icon-btn" title="Benachrichtigungen" aria-label="Benachrichtigungen">🔔</button>
+      <button id="btnLogout" class="icon-btn" title="Abmelden" aria-label="Abmelden">⎋</button>
+    </footer>
+  </nav>
+
+  <!-- Mitte: Chat -->
+  <main class="chat">
+    <header class="chat-head">
+      <button id="btnToggleSidebar" class="icon-btn mobile-only" aria-label="Channels">☰</button>
+      <span class="hash">#</span>
+      <strong id="chName"></strong>
+      <span id="chTopic" class="topic"></span>
+      <span class="spacer"></span>
+      <button id="btnChSettings" class="icon-btn" title="Channel-Einstellungen" aria-label="Channel-Einstellungen" hidden>⚙</button>
+      <button id="btnToggleMembers" class="icon-btn" title="Mitglieder" aria-label="Mitglieder">👥</button>
+    </header>
+
+    <div id="messages" class="messages" tabindex="0"></div>
+
+    <div class="composer-wrap">
+      <div id="typing" class="typing"></div>
+      <div id="replyBar" class="reply-bar" hidden>
+        <span>Antwort an <strong id="replyNick"></strong></span>
+        <button id="btnCancelReply" class="icon-btn" aria-label="Antwort abbrechen">✕</button>
+      </div>
+      <div id="attachBar" class="attach-bar" hidden>
+        <img id="attachPreview" alt="">
+        <span id="attachStatus" class="small"></span>
+        <button id="btnCancelAttach" class="icon-btn" aria-label="Bild entfernen">✕</button>
+      </div>
+      <div id="mentionPopup" class="mention-popup" hidden></div>
+      <form id="composer" class="composer" autocomplete="off">
+        <label class="icon-btn upload-btn" title="Bild hochladen" aria-label="Bild hochladen">
+          ＋<input id="fileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+        </label>
+        <textarea id="input" rows="1" maxlength="2000" placeholder="Nachricht…"></textarea>
+        <button type="submit" class="send-btn" aria-label="Senden">➤</button>
+      </form>
+    </div>
+  </main>
+
+  <!-- Rechte Spalte: Mitglieder -->
+  <aside id="members" class="members"></aside>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <!-- Dialoge -->
+  <dialog id="dlgChannel">
+    <form method="dialog" id="formChannel">
+      <h2 id="dlgChannelTitle">Channel erstellen</h2>
+      <label>Name<input id="chInputName" maxlength="32" required placeholder="neuer-channel"></label>
+      <label>Beschreibung<input id="chInputTopic" maxlength="200" placeholder="Worum geht's?"></label>
+      <div class="dlg-actions">
+        <button type="button" id="btnDeleteChannel" class="btn btn-danger" hidden>Channel löschen</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" data-close>Abbrechen</button>
+        <button type="submit" class="btn">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlgNick">
+    <form method="dialog" id="formNick">
+      <h2>Nickname ändern</h2>
+      <p class="small">Das ist alles, was andere von dir sehen. Nimm nichts, was dich verrät.</p>
+      <label>Nickname<input id="nickInput" maxlength="32" required></label>
+      <div class="dlg-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" data-close>Abbrechen</button>
+        <button type="submit" class="btn">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="reactPicker" class="react-picker" hidden></div>
+</body>
+</html>
