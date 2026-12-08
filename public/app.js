@@ -9,7 +9,7 @@
   // ------------------------------------------------------------------ Zustand
   const S = {
     me: null,
-    appName: 'Chat',
+    appName: 'Deutsche Einheit',
     channels: new Map(),
     users: new Map(),
     current: null,
@@ -162,7 +162,7 @@
     switch (m.op) {
       case 'ready': {
         S.me = m.me;
-        S.appName = m.appName || 'Chat';
+        S.appName = m.appName || 'Deutsche Einheit';
         S.reactions = m.reactions || [];
         S.maxUploadMb = m.maxUploadMb || 8;
         $('appName').textContent = S.appName;

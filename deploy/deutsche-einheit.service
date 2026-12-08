@@ -1,0 +1,22 @@
+# /etc/systemd/system/deutsche-einheit.service
+[Unit]
+Description=Deutsche Einheit
+After=network.target
+
+[Service]
+User=deutsche-einheit
+WorkingDirectory=/opt/deutsche-einheit
+ExecStart=/usr/bin/node --env-file=/opt/deutsche-einheit/.env /opt/deutsche-einheit/server.js
+Restart=always
+RestartSec=3
+# Ausgaben nicht dauerhaft speichern
+StandardOutput=null
+StandardError=journal
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/deutsche-einheit/data
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

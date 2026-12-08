@@ -1,4 +1,4 @@
-# AnonChat
+# Deutsche Einheit
 
 Anonymer Chat im Discord-Stil für einen festen Kreis von Leuten.
 
@@ -35,7 +35,7 @@ Es gibt keine Passwörter und keine Einladungs-Codes. Leute melden sich **mit ih
 3. Wenn nein, kommt sie nicht rein. Wenn ja, bekommt sie einen anonymen Nick (`anon-3f9a`), den sie selbst ändern kann.
 4. Der Discord-Zugangstoken wird **sofort widerrufen**. In der Datenbank landet nur ein HMAC-Hash der ID, also weder die ID noch der Discord-Name.
 
-Du musst niemandem etwas schicken außer dem Link. Jemanden rauswerfen: ID aus `ALLOWED_DISCORD_IDS` löschen und neu starten (`systemctl restart anonchat`). Die Person fliegt sofort raus.
+Du musst niemandem etwas schicken außer dem Link. Jemanden rauswerfen: ID aus `ALLOWED_DISCORD_IDS` löschen und neu starten (`systemctl restart deutsche-einheit`). Die Person fliegt sofort raus.
 
 ### Wie anonym ist das?
 
@@ -75,18 +75,18 @@ DNS: A-Record `chat.deinedomain.de` → IP des Servers.
 curl -fsSL https://deb.nodesource.com/setup_24.x | sudo bash -
 sudo apt install -y nodejs caddy
 
-# App hochladen (z. B. per scp/WinSCP) nach /opt/anonchat, dann:
-sudo useradd -r -s /usr/sbin/nologin anonchat
-cd /opt/anonchat
+# App hochladen (z. B. per scp/WinSCP) nach /opt/deutsche-einheit, dann:
+sudo useradd -r -s /usr/sbin/nologin deutsche-einheit
+cd /opt/deutsche-einheit
 sudo npm install --omit=dev
 sudo cp .env.example .env
 sudo nano .env                     # ausfüllen! APP_SECRET: openssl rand -hex 32
-sudo mkdir -p data && sudo chown -R anonchat:anonchat data
-sudo chmod 600 .env && sudo chown anonchat .env
+sudo mkdir -p data && sudo chown -R deutsche-einheit:deutsche-einheit data
+sudo chmod 600 .env && sudo chown deutsche-einheit .env
 
 # Dienst + HTTPS
-sudo cp deploy/anonchat.service /etc/systemd/system/
-sudo systemctl enable --now anonchat
+sudo cp deploy/deutsche-einheit.service /etc/systemd/system/
+sudo systemctl enable --now deutsche-einheit
 sudo cp deploy/Caddyfile /etc/caddy/Caddyfile   # Domain anpassen!
 sudo systemctl reload caddy
 
@@ -123,10 +123,10 @@ Kosten: Hobby-Plan ca. 5 $/Monat. Railway sitzt in den USA und kann Request-Logs
 
 ### Backup
 
-Alles Wichtige liegt in `/opt/anonchat/data/` und `.env`. Ein Backup geht z. B. so:
+Alles Wichtige liegt in `/opt/deutsche-einheit/data/` und `.env`. Ein Backup geht z. B. so:
 
 ```bash
-sudo sqlite3 /opt/anonchat/data/chat.db ".backup /root/chat-backup.db"
+sudo sqlite3 /opt/deutsche-einheit/data/chat.db ".backup /root/chat-backup.db"
 ```
 
 **`APP_SECRET` nie verlieren und nie ändern.** Sonst erkennt der Server niemanden mehr wieder.

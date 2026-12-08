@@ -1,6 +1,6 @@
 'use strict';
 /*
- * AnonChat – anonymer, Discord-ähnlicher Chat.
+ * Deutsche Einheit – anonymer, Discord-ähnlicher Chat.
  * Zugang nur für Leute, deren Discord-ID auf der Whitelist steht
  * (oder die in deinem Discord-Server sind / eine bestimmte Rolle haben).
  * Andere Nutzer sehen nie, wer hinter einem Nickname steckt.
@@ -25,7 +25,7 @@ const CFG = {
   port: Number(env('PORT', '3000')),
   host: env('HOST', '127.0.0.1'),
   publicUrl: env('PUBLIC_URL', 'http://localhost:3000').replace(/\/+$/, ''),
-  appName: env('APP_NAME', 'AnonChat'),
+  appName: env('APP_NAME', 'Deutsche Einheit'),
   clientId: env('DISCORD_CLIENT_ID'),
   clientSecret: env('DISCORD_CLIENT_SECRET'),
   secret: env('APP_SECRET'),
