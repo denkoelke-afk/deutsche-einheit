@@ -24,7 +24,7 @@ const CFG = {
   port: Number(env('PORT', '3000')),
   host: env('HOST', '127.0.0.1'),
   publicUrl: env('PUBLIC_URL', 'http://localhost:3000').replace(/\/+$/, ''),
-  appName: env('APP_NAME', 'Deutsche Einheit'),
+  appName: 'Deutsche Einheit', // fest eingebaut (eine alte APP_NAME-Variable wird ignoriert)
   clientId: env('DISCORD_CLIENT_ID'),
   clientSecret: env('DISCORD_CLIENT_SECRET'),
   secret: env('APP_SECRET'),
