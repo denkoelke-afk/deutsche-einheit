@@ -28,7 +28,10 @@ Rechte-Namen: `admin, channels, erstellen, nachrichten, rollen, ban, timeout, wh
 `/role perms everyone uploads,erstellen` setzt, was *alle* dürfen. Owner (ADMIN_DISCORD_IDS) dürfen immer alles und können nicht gebannt werden.
 Auf dem Handy: Namen antippen → Timeout / Bannen / Rolle per Knopf.
 
-**Screenshot-Schutz:** Wasserzeichen mit Nick, Inhalt wird unscharf sobald das Fenster nicht aktiv ist, Druck-Taste wird erkannt und allen gemeldet, Kopieren/Rechtsklick/Drucken gesperrt. Ehrlich: Handy-Screenshots (Power+Leiser) kann keine Website technisch verhindern – das Wasserzeichen zeigt dann aber, von wem der Screenshot kommt.
+**Screenshot-Schutz:** Am PC wird der Chat unscharf, sobald das Fenster nicht aktiv ist (z. B. Snipping-Tool), die Druck-Taste wird erkannt und allen gemeldet, Kopieren/Rechtsklick/Drucken sind gesperrt. Ehrlich: Handy-Screenshots kann keine Website verhindern – das geht nur in echten Apps.
+
+**Uploads:** Bilder bis 8 MB, Videos (MP4/MOV/WEBM) bis 500 MB (`MAX_VIDEO_MB`). GPS-Daten werden entfernt. Profilbilder: unten links aufs eigene Bild tippen.
+
 
 ## Rate-Limits (ähnlich wie bei Discord)
 

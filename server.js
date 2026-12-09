@@ -36,7 +36,7 @@ const CFG = {
   trustProxy: env('TRUST_PROXY', '0') === '1',
   defaultChannels: list('DEFAULT_CHANNELS'),
   maxUploadMb: Number(env('MAX_UPLOAD_MB', '8')),
-  maxVideoMb: Number(env('MAX_VIDEO_MB', '50')),
+  maxVideoMb: Number(env('MAX_VIDEO_MB', '500')),
 };
 
 const problems = [];
@@ -166,18 +166,21 @@ db.exec(`
 for (const sql of [
   'ALTER TABLE users ADD COLUMN timeout_until INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE channels ADD COLUMN slowmode INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN avatar TEXT',
 ]) {
   try { db.exec(sql); } catch { /* existiert schon */ }
 }
 
 const Q = {
-  userByKey: db.prepare('SELECT id, key, nick, timeout_until FROM users WHERE key = ?'),
-  userById: db.prepare('SELECT id, key, nick, timeout_until FROM users WHERE id = ?'),
-  userByNick: db.prepare('SELECT id, key, nick, timeout_until FROM users WHERE nick = ?'),
+  userByKey: db.prepare('SELECT id, key, nick, timeout_until, avatar FROM users WHERE key = ?'),
+  userById: db.prepare('SELECT id, key, nick, timeout_until, avatar FROM users WHERE id = ?'),
+  userByNick: db.prepare('SELECT id, key, nick, timeout_until, avatar FROM users WHERE nick = ?'),
   insertUser: db.prepare('INSERT INTO users (key, nick, created) VALUES (?, ?, ?)'),
   setNick: db.prepare('UPDATE users SET nick = ? WHERE id = ?'),
   setTimeout: db.prepare('UPDATE users SET timeout_until = ? WHERE id = ?'),
-  allUsers: db.prepare('SELECT id, key, nick, timeout_until FROM users ORDER BY nick COLLATE NOCASE'),
+  setAvatar: db.prepare('UPDATE users SET avatar = ? WHERE id = ?'),
+  allAvatars: db.prepare('SELECT avatar FROM users WHERE avatar IS NOT NULL'),
+  allUsers: db.prepare('SELECT id, key, nick, timeout_until, avatar FROM users ORDER BY nick COLLATE NOCASE'),
 
   insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, via_guild, expires) VALUES (?, ?, ?, ?)'),
   getSession: db.prepare('SELECT token_hash, user_id, via_guild, expires FROM sessions WHERE token_hash = ?'),
@@ -273,10 +276,11 @@ const LIMITS = {
   edit: new Limiter(5, 5_000),
   del: new Limiter(5, 5_000),
   react: new Limiter(10, 5_000),
-  typing: new Limiter(1, 3_000),
+  typing: new Limiter(1, 2_000),
   history: new Limiter(15, 5_000),
   channel: new Limiter(3, 60_000),
   nick: new Limiter(2, 60_000),
+  avatar: new Limiter(3, 60_000),
   command: new Limiter(8, 10_000),
   upload: new Limiter(5, 60_000),
   screenshot: new Limiter(1, 20_000),
@@ -598,32 +602,38 @@ function stripWebp(buf) {
 }
 // MP4/MOV: Metadaten-Boxen (udta/meta/uuid – dort steht z. B. der GPS-Ort) werden durch
 // gleich große leere "free"-Boxen ersetzt. Dadurch verschiebt sich nichts und das Video bleibt abspielbar.
-function scrubMp4(buf) {
-  const walk = (start, end, inMoov, depth) => {
-    let i = start;
-    while (i + 8 <= end) {
-      let size = buf.readUInt32BE(i);
-      const type = buf.toString('latin1', i + 4, i + 8);
-      let hdr = 8;
-      if (size === 1) {
-        if (i + 16 > end) throw new Error('mp4');
-        const big = buf.readBigUInt64BE(i + 8);
-        if (big > BigInt(end - i)) throw new Error('mp4');
-        size = Number(big); hdr = 16;
-      } else if (size === 0) size = end - i;
-      if (size < hdr || i + size > end) throw new Error('mp4');
-      if ((type === 'moov' || type === 'trak') && depth < 4) walk(i + hdr, i + size, true, depth + 1);
-      else if (type === 'udta' || type === 'meta' || type === 'uuid' || (inMoov && type === 'XMP_')) {
-        buf.write('free', i + 4, 'latin1');
-        buf.fill(0, i + hdr, i + size);
+function scrubMp4File(file) {
+  const fd = fs.openSync(file, 'r+');
+  try {
+    const hdrBuf = Buffer.alloc(16);
+    const zero = Buffer.alloc(1024 * 1024);
+    const walk = (start, end, inMoov, depth) => {
+      let i = start;
+      while (i + 8 <= end) {
+        fs.readSync(fd, hdrBuf, 0, 16, i);
+        let size = hdrBuf.readUInt32BE(0);
+        const type = hdrBuf.toString('latin1', 4, 8);
+        let hdr = 8;
+        if (size === 1) {
+          if (i + 16 > end) throw new Error('mp4');
+          const big = hdrBuf.readBigUInt64BE(8);
+          if (big > BigInt(end - i)) throw new Error('mp4');
+          size = Number(big); hdr = 16;
+        } else if (size === 0) size = end - i;
+        if (size < hdr || i + size > end) throw new Error('mp4');
+        if ((type === 'moov' || type === 'trak') && depth < 4) walk(i + hdr, i + size, true, depth + 1);
+        else if (type === 'udta' || type === 'meta' || type === 'uuid' || (inMoov && type === 'XMP_')) {
+          fs.writeSync(fd, Buffer.from('free', 'latin1'), 0, 4, i + 4);
+          for (let p = i + hdr; p < i + size; p += zero.length) fs.writeSync(fd, zero, 0, Math.min(zero.length, i + size - p), p);
+        }
+        i += size;
       }
-      i += size;
-    }
-  };
-  walk(0, buf.length, false, 0);
-  return buf;
+    };
+    walk(0, fs.fstatSync(fd).size, false, 0);
+  } finally { fs.closeSync(fd); }
 }
 
+// Upload wird direkt auf die Platte gestreamt (auch 500-MB-Videos brauchen kaum RAM)
 function handleUpload(req, res, a) {
   if (!sameOrigin(req)) return sendJson(res, 403, { error: 'Ungültige Herkunft' });
   if (!can(a, P.UPLOAD)) return sendJson(res, 403, { error: 'Du darfst keine Dateien senden' });
@@ -631,40 +641,66 @@ function handleUpload(req, res, a) {
   const wait = LIMITS.upload.take(a.id);
   if (wait) return sendJson(res, 429, { error: `Zu viele Uploads – warte ${Math.ceil(wait / 1000)} s` });
   if (Number(req.headers['content-length'] || 0) > MAX_BODY) return sendJson(res, 413, { error: `Max. ${CFG.maxVideoMb} MB` });
-  const chunks = [];
+  const tmp = path.join(UPLOAD_DIR, 'tmp-' + crypto.randomBytes(12).toString('hex'));
+  const out = fs.createWriteStream(tmp);
+  let head = Buffer.alloc(0);
   let size = 0;
-  let aborted = false;
+  let failed = false;
+  const fail = (status, error) => {
+    if (failed) return;
+    failed = true;
+    out.destroy();
+    fs.unlink(tmp, () => {});
+    if (!res.headersSent) sendJson(res, status, { error });
+    req.resume();
+  };
+  out.on('error', () => fail(500, 'Speichern fehlgeschlagen'));
+  out.on('drain', () => req.resume());
   req.on('data', (c) => {
-    if (aborted) return;
+    if (failed) return;
     size += c.length;
-    if (size > MAX_BODY) { aborted = true; sendJson(res, 413, { error: `Max. ${CFG.maxVideoMb} MB` }); req.destroy(); return; }
-    chunks.push(c);
-  });
-  req.on('end', () => {
-    if (aborted) return;
-    try {
-      let buf = Buffer.concat(chunks);
-      const kind = detectMedia(buf);
-      if (!kind) return sendJson(res, 415, { error: 'Nur PNG, JPG, GIF, WEBP, MP4 oder WEBM' });
-      if (!kind.video && buf.length > MAX_IMAGE) return sendJson(res, 413, { error: `Bilder max. ${CFG.maxUploadMb} MB` });
-      if (kind.video && buf.length > MAX_VIDEO) return sendJson(res, 413, { error: `Videos max. ${CFG.maxVideoMb} MB` });
-      if (kind.ext === 'jpg') buf = stripJpeg(buf);
-      else if (kind.ext === 'png') buf = stripPng(buf);
-      else if (kind.ext === 'webp') buf = stripWebp(buf);
-      else if (kind.ext === 'mp4') buf = scrubMp4(buf);
-      const id = crypto.randomBytes(16).toString('hex') + '.' + kind.ext;
-      fs.writeFileSync(path.join(UPLOAD_DIR, id), buf);
-      pendingUploads.set(id, { userId: a.id, ts: Date.now() });
-      sendJson(res, 200, { id });
-    } catch {
-      sendJson(res, 400, { error: 'Datei ist kaputt oder ungültig' });
+    if (head.length < 16) head = Buffer.concat([head, c.subarray(0, 16)]);
+    if (size > MAX_BODY) return fail(413, `Max. ${CFG.maxVideoMb} MB`);
+    if (head.length >= 16) {
+      const k = detectMedia(head);
+      if (!k) return fail(415, 'Nur PNG, JPG, GIF, WEBP, MP4 oder WEBM');
+      if (!k.video && size > MAX_IMAGE) return fail(413, `Bilder max. ${CFG.maxUploadMb} MB`);
     }
+    if (!out.write(c)) req.pause();
   });
-  req.on('error', () => {});
+  req.on('aborted', () => fail(400, 'Upload abgebrochen'));
+  req.on('error', () => fail(400, 'Upload abgebrochen'));
+  req.on('end', () => {
+    if (failed) return;
+    out.end(() => {
+      if (failed) return;
+      try {
+        const kind = detectMedia(head);
+        if (!kind) return fail(415, 'Nur PNG, JPG, GIF, WEBP, MP4 oder WEBM');
+        const id = crypto.randomBytes(16).toString('hex') + '.' + kind.ext;
+        const dest = path.join(UPLOAD_DIR, id);
+        if (kind.video) {
+          if (kind.ext === 'mp4') scrubMp4File(tmp);
+          fs.renameSync(tmp, dest);
+        } else {
+          let buf = fs.readFileSync(tmp);
+          if (kind.ext === 'jpg') buf = stripJpeg(buf);
+          else if (kind.ext === 'png') buf = stripPng(buf);
+          else if (kind.ext === 'webp') buf = stripWebp(buf);
+          fs.writeFileSync(dest, buf);
+          fs.unlinkSync(tmp);
+        }
+        pendingUploads.set(id, { userId: a.id, ts: Date.now() });
+        sendJson(res, 200, { id });
+      } catch {
+        fail(400, 'Datei ist kaputt oder ungültig');
+      }
+    });
+  });
 }
 const removeUpload = (name) => { if (name && UPLOAD_NAME_RE.test(name)) fs.unlink(path.join(UPLOAD_DIR, name), () => {}); };
 function cleanupUploads() {
-  const used = new Set(Q.allAttachments.all().map((r) => r.attachment));
+  const used = new Set([...Q.allAttachments.all().map((r) => r.attachment), ...Q.allAvatars.all().map((r) => r.avatar)]);
   const cutoff = Date.now() - 60 * 60_000;
   for (const [id, u] of pendingUploads) if (u.ts < cutoff) pendingUploads.delete(id);
   for (const name of fs.readdirSync(UPLOAD_DIR)) {
@@ -721,6 +757,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// Große Uploads dürfen lange dauern (Standard wären 5 Minuten)
+server.requestTimeout = 2 * 60 * 60_000;
+server.timeout = 0;
+
 // ===========================================================================
 // WebSocket
 // ===========================================================================
@@ -765,6 +805,7 @@ function publicUser(u, rolesMap) {
     id: u.id, nick: u.nick, online: online.has(u.id), owner: ownerKeys.has(u.key), banned: bannedKeys.has(u.key) && !ownerKeys.has(u.key),
     roles: rolesMap ? rolesMap.get(u.id) || [] : Q.rolesOfUser.all(u.id).map((r) => r.id),
     timeout_until: u.timeout_until > Date.now() ? u.timeout_until : 0,
+    avatar: u.avatar || null,
   };
 }
 const pushUser = (uid) => { const u = Q.userById.get(uid); if (u) broadcast({ op: 'user_update', user: publicUser(u) }); };
@@ -1001,6 +1042,21 @@ function handleOp(ws, a, msg) {
     }
 
     case 'nick': return changeNick(ws, a, msg.nick);
+
+    case 'avatar': {
+      const u = Q.userById.get(uid);
+      let id = null;
+      if (msg.id != null) {
+        const up = typeof msg.id === 'string' && pendingUploads.get(msg.id);
+        if (!up || up.userId !== uid || !/\.(png|jpg|gif|webp)$/.test(msg.id)) return err(ws, 'Bild nicht gefunden – nochmal auswählen');
+        id = msg.id;
+      }
+      if (limited(ws, LIMITS.avatar, uid, 'Profilbild nur 3x pro Minute ändern')) return;
+      if (id) pendingUploads.delete(id);
+      Q.setAvatar.run(id, uid);
+      if (u.avatar && u.avatar !== id) removeUpload(u.avatar);
+      return pushUser(uid);
+    }
 
     case 'command': {
       const text = cleanText(msg.text ?? '', 500);

@@ -13,7 +13,7 @@
     me: null, appName: 'Deutsche Einheit',
     channels: new Map(), users: new Map(), roles: [], everyonePerms: 0, permInfo: [], allPerms: 0, commands: [],
     current: null, msgs: new Map(), done: new Map(), notices: new Map(), loadingOlder: false,
-    reactions: [], maxUploadMb: 8, maxVideoMb: 50,
+    reactions: [], maxUploadMb: 8, maxVideoMb: 500,
     replyTo: null, attachment: null, uploading: false, editing: null, editDraft: '',
     typing: new Map(), unread: new Set(), mentions: new Map(),
     ws: null, retry: 0, lastTypingSent: 0, lastSent: null, noticeSeq: 0,
@@ -25,6 +25,7 @@
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   };
   let lastRead = store.get('lastRead', {});
+  let picking = false; // Dateiauswahl offen
 
   // ================================================================ Helfer
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -57,8 +58,14 @@
 
   function avatar(u, size = '', dot = false) {
     const a = h('div', 'avatar ' + size);
-    a.style.background = `linear-gradient(135deg, hsl(${(u.id * 137) % 360} 70% 55%), hsl(${(u.id * 137 + 60) % 360} 70% 40%))`;
-    a.textContent = (u.nick[0] || '?').toUpperCase();
+    if (u.avatar) {
+      const img = h('img', 'avatar-img');
+      img.src = '/uploads/' + encodeURIComponent(u.avatar); img.alt = ''; img.draggable = false; img.loading = 'lazy';
+      a.append(img);
+    } else {
+      a.style.background = `linear-gradient(135deg, hsl(${(u.id * 137) % 360} 70% 55%), hsl(${(u.id * 137 + 60) % 360} 70% 40%))`;
+      a.textContent = (u.nick[0] || '?').toUpperCase();
+    }
     if (dot) a.append(h('span', 'dot' + (u.online ? ' on' : '')));
     return a;
   }
@@ -157,7 +164,7 @@
       case 'ready': {
         Object.assign(S, {
           me: m.me, appName: m.appName || S.appName, reactions: m.reactions || [], maxUploadMb: m.maxUploadMb || 8,
-          maxVideoMb: m.maxVideoMb || 50, roles: m.roles || [], everyonePerms: m.everyonePerms || 0,
+          maxVideoMb: m.maxVideoMb || 500, roles: m.roles || [], everyonePerms: m.everyonePerms || 0,
           permInfo: m.perms || [], allPerms: m.allPerms || 1023, commands: m.commands || [],
         });
         $('appName').textContent = S.appName;
@@ -166,7 +173,7 @@
         S.channels.clear(); m.channels.forEach((c) => S.channels.set(c.id, c));
         S.msgs.clear(); S.done.clear(); S.unread.clear(); nodeCache.clear();
         for (const c of S.channels.values()) if (c.last_id && c.last_id > (lastRead[c.id] || 0)) S.unread.add(c.id);
-        renderMe(); renderMembers(); updateWatermark(); updateComposerState();
+        renderMe(); renderMembers(); updateComposerState();
         const saved = store.get('lastChannel', null);
         selectChannel(S.channels.has(S.current) ? S.current : S.channels.has(saved) ? saved : [...S.channels.keys()][0]);
         break;
@@ -215,7 +222,7 @@
         break;
       case 'user_update': {
         S.users.set(m.user.id, m.user);
-        if (m.user.id === S.me.id) { S.me.nick = m.user.nick; renderMe(); updateWatermark(); updateComposerState(); }
+        if (m.user.id === S.me.id) { S.me.nick = m.user.nick; renderMe(); updateComposerState(); if (dlgNick.open) renderProfileAvatar(); }
         renderMembers(); renderMessages(); renderHeader();
         if (el.pop.dataset.uid == m.user.id && !el.pop.hidden) openUserPop(m.user.id);
         break;
@@ -431,7 +438,7 @@
       pushNotesUntil(m.created);
       const u = userOf(m.author_id);
       const grouped = !!(prev && prev.author_id === m.author_id && !m.reply && m.created - prev.created < 5 * 60_000);
-      const sig = JSON.stringify([m.content, m.edited, m.reactions, u.nick, nickColor(u), grouped, S.editing === m.id, m.reply, mentionsMe(m), can(P.MANAGE_MESSAGES)]);
+      const sig = JSON.stringify([m.content, m.edited, m.reactions, u.nick, u.avatar, nickColor(u), grouped, S.editing === m.id, m.reply, mentionsMe(m), can(P.MANAGE_MESSAGES)]);
       const pm = prev;
       items.push({ key: 'm' + m.id, sig, make: () => renderMessage(m, pm) });
       prev = m;
@@ -621,10 +628,36 @@
   // Bild-Vollansicht
   function openLightbox(src) {
     const lb = $('lightbox');
+    lb.classList.remove('zoomed');
     $('lightboxImg').src = src;
     lb.hidden = false;
+    history.pushState({ lightbox: true }, '');
   }
-  $('lightbox').onclick = () => { $('lightbox').hidden = true; $('lightboxImg').removeAttribute('src'); };
+  function closeLightbox(fromHistory) {
+    const lb = $('lightbox');
+    if (lb.hidden) return;
+    lb.hidden = true;
+    lb.classList.remove('zoomed');
+    $('lightboxImg').removeAttribute('src');
+    if (!fromHistory && history.state?.lightbox) history.back();
+  }
+  $('lightbox').onclick = (e) => {
+    if (e.target.id === 'lightboxImg') {
+      const lb = $('lightbox');
+      const r = e.target.getBoundingClientRect();
+      const fx = (e.clientX - r.left) / r.width; const fy = (e.clientY - r.top) / r.height;
+      lb.classList.toggle('zoomed');
+      if (lb.classList.contains('zoomed')) {
+        lb.scrollLeft = fx * lb.scrollWidth - lb.clientWidth / 2;
+        lb.scrollTop = fy * lb.scrollHeight - lb.clientHeight / 2;
+      }
+      return;
+    }
+    closeLightbox();
+  };
+  // Zurück-Taste / Wischgeste auf dem Handy schließt das Bild statt die Seite zu verlassen
+  window.addEventListener('popstate', () => closeLightbox(true));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLightbox(); });
 
   // Reaktions-Auswahl
   let pickerFor = null;
@@ -714,13 +747,32 @@
 
   // ================================================================ Tippen-Anzeige
   function renderTyping() {
-    const now = Date.now(); const t = S.typing.get(S.current); const names = [];
-    if (t) for (const [uid, exp] of t) { if (exp < now) t.delete(uid); else names.push(userOf(uid).nick); }
-    el.typing.textContent = !names.length ? '' : names.length === 1 ? `${names[0]} schreibt…` : names.length <= 3 ? `${names.join(', ')} schreiben…` : 'Mehrere Leute schreiben…';
+    const now = Date.now(); const t = S.typing.get(S.current); const users = [];
+    if (t) for (const [uid, exp] of t) { if (exp < now) t.delete(uid); else users.push(userOf(uid)); }
+    const key = users.map((u) => u.id + ':' + u.nick + ':' + (u.avatar || '')).join('|');
+    if (key === el.typing.dataset.key) return;
+    el.typing.dataset.key = key;
+    el.typing.classList.toggle('active', users.length > 0);
+    renderMembers();
+    if (!users.length) { el.typing.replaceChildren(); return; }
+    const dots = h('span', 'typing-dots'); dots.append(h('i'), h('i'), h('i'));
+    const faces = h('span', 'typing-faces');
+    users.slice(0, 3).forEach((u) => faces.append(avatar(u, 'tiny')));
+    const text = h('span', 'typing-text');
+    const name = (u) => { const b = h('strong', null, u.nick); b.style.color = nickColor(u); return b; };
+    if (users.length === 1) text.append(name(users[0]), ' schreibt…');
+    else if (users.length <= 3) { users.forEach((u, i) => { if (i) text.append(i === users.length - 1 ? ' und ' : ', '); text.append(name(u)); }); text.append(' schreiben…'); }
+    else text.append(h('strong', null, 'Mehrere Leute'), ' schreiben…');
+    el.typing.replaceChildren(dots, faces, text);
   }
   setInterval(() => { renderTyping(); updateComposerState(); }, 1000);
 
   // ================================================================ Mitglieder
+  function isTypingAnywhere(uid) {
+    const now = Date.now();
+    for (const t of S.typing.values()) if ((t.get(uid) || 0) > now) return true;
+    return false;
+  }
   function renderMembers() {
     const all = [...S.users.values()].filter((u) => !u.banned).sort((a, b) => a.nick.localeCompare(b.nick, 'de', { sensitivity: 'base' }));
     const groups = new Map();
@@ -744,6 +796,7 @@
         row.append(avatar(u, '', true), name);
         if (u.owner) row.append(h('span', 'crown', '👑'));
         if (u.timeout_until > Date.now()) row.append(h('span', 'muted', '🔇'));
+        if (isTypingAnywhere(u.id)) row.append(h('span', 'member-typing', '✎'));
         if (S.me && u.id === S.me.id) row.append(h('span', 'you', 'DU'));
         row.onclick = () => openUserPop(u.id, row);
         frag.append(row);
@@ -757,11 +810,51 @@
     $('meNick').textContent = u.nick;
     $('meNick').style.color = nickColor(u);
     $('meRole').textContent = u.owner ? '👑 Owner' : topRole(u)?.name || 'Mitglied';
-    $('meAvatar').replaceWith(Object.assign(avatar(u, '', true), { id: 'meAvatar' }));
+    const a = Object.assign(avatar(u, '', true), { id: 'meAvatar', title: 'Profil' });
+    a.onclick = openProfile;
+    $('meAvatar').replaceWith(a);
   }
   const dlgNick = $('dlgNick');
-  $('btnNick').onclick = () => { $('nickInput').value = meUser()?.nick || ''; dlgNick.showModal(); };
-  $('formNick').onsubmit = (e) => { e.preventDefault(); send({ op: 'nick', nick: $('nickInput').value.trim() }); dlgNick.close(); };
+  function renderProfileAvatar() {
+    const u = meUser();
+    $('profileAvatar').replaceWith(Object.assign(avatar(u, 'huge'), { id: 'profileAvatar' }));
+    $('btnRemoveAvatar').hidden = !u.avatar;
+  }
+  function openProfile() { $('nickInput').value = meUser()?.nick || ''; renderProfileAvatar(); dlgNick.showModal(); }
+  $('btnNick').onclick = openProfile;
+  $('formNick').onsubmit = (e) => {
+    e.preventDefault();
+    const nick = $('nickInput').value.trim();
+    if (nick !== meUser().nick) send({ op: 'nick', nick });
+    dlgNick.close();
+  };
+  // Profilbild: quadratisch zuschneiden, verkleinern, hochladen
+  async function squareAvatar(file) {
+    const bmp = await createImageBitmap(file);
+    const side = Math.min(bmp.width, bmp.height);
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    c.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 256, 256);
+    bmp.close?.();
+    const blob = await new Promise((res) => c.toBlob(res, 'image/webp', 0.9));
+    return blob || new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9));
+  }
+  $('btnPickAvatar').addEventListener('click', () => { picking = true; });
+  $('avatarInput').onchange = async (e) => {
+    picking = false;
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) return toast('Nur Bilder (PNG/JPG/GIF/WEBP)');
+    const btn = $('btnPickAvatar');
+    btn.classList.add('busy');
+    try {
+      const id = await uploadBlob(await squareAvatar(f), () => {});
+      send({ op: 'avatar', id });
+      toast('Profilbild gespeichert', 'success');
+    } catch (err) { toast(err.message || 'Upload fehlgeschlagen'); }
+    finally { btn.classList.remove('busy'); }
+  };
+  $('btnRemoveAvatar').onclick = () => send({ op: 'avatar', id: null });
   $('btnLogout').onclick = async () => {
     if (!confirm('Abmelden?')) return;
     try { await fetch('/logout', { method: 'POST' }); } catch {}
@@ -821,13 +914,6 @@
   window.visualViewport?.addEventListener('scroll', fitViewport);
 
   // ================================================================ Screenshot-Schutz
-  function updateWatermark() {
-    const u = meUser();
-    if (!u) return;
-    const text = `${u.nick} · ${new Date().toLocaleDateString('de-DE')} · ${S.appName}`.replace(/[<>&"']/g, '');
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="220"><text x="0" y="120" transform="rotate(-24 210 110)" fill="white" font-family="Segoe UI,Arial" font-size="18" font-weight="700">${text}</text></svg>`;
-    $('watermark').style.backgroundImage = `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
-  }
   let shieldTimer = null;
   const shield = (on) => document.body.classList.toggle('shielded', on);
   function screenshotAttempt() {
@@ -837,9 +923,11 @@
     try { navigator.clipboard?.writeText(''); } catch {}
     send({ op: 'screenshot' });
   }
-  window.addEventListener('blur', () => shield(true));
-  window.addEventListener('focus', () => { clearTimeout(shieldTimer); shieldTimer = setTimeout(() => shield(false), 150); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) shield(true); else { markRead(); setTimeout(() => shield(false), 150); } });
+  // Am PC wird der Chat unscharf, sobald das Fenster nicht aktiv ist (nicht beim Datei-Auswählen, nicht am Handy)
+  const autoShield = () => !isTouch && !picking;
+  window.addEventListener('blur', () => { if (autoShield()) shield(true); });
+  window.addEventListener('focus', () => { picking = false; clearTimeout(shieldTimer); shieldTimer = setTimeout(() => shield(false), 150); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { if (autoShield()) shield(true); } else { markRead(); setTimeout(() => shield(false), 150); } });
   document.addEventListener('keydown', (e) => {
     const k = e.key;
     if (k === 'PrintScreen' || (e.metaKey && e.shiftKey && ['3', '4', '5', 's', 'S'].includes(k)) || (e.ctrlKey && (k === 'p' || k === 'P'))) {
@@ -921,7 +1009,8 @@
     } catch (err) { toast(err.message || 'Upload fehlgeschlagen'); clearAttachment(); }
     finally { S.uploading = false; }
   }
-  $('fileInput').onchange = (e) => uploadFile(e.target.files[0]);
+  $('uploadBtn').addEventListener('click', () => { picking = true; });
+  $('fileInput').onchange = (e) => { picking = false; uploadFile(e.target.files[0]); };
   el.input.addEventListener('paste', (e) => {
     const f = [...(e.clipboardData?.files || [])].find((x) => /^(image|video)\//.test(x.type));
     if (f) { e.preventDefault(); uploadFile(f); }
@@ -993,7 +1082,7 @@
   el.input.addEventListener('input', () => {
     autoGrow(); updatePopup();
     const now = Date.now();
-    if (el.input.value.trim() && !el.input.value.startsWith('/') && now - S.lastTypingSent > 3000 && S.ws?.readyState === 1) {
+    if (el.input.value.trim() && !el.input.value.startsWith('/') && now - S.lastTypingSent > 2500 && S.ws?.readyState === 1) {
       S.lastTypingSent = now;
       S.ws.send(JSON.stringify({ op: 'typing', channel: S.current }));
     }
@@ -1056,6 +1145,5 @@
   function closePopup() { S.popup.open = false; el.popup.hidden = true; }
 
   // ================================================================ Start
-  setInterval(updateWatermark, 60_000);
   connect();
 })();
