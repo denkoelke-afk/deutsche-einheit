@@ -1419,7 +1419,7 @@ function battleEmbed(item, tag, fallbackName) {
   const ev = item.event || {};
   const mapP = (p) => {
     const br = p.brawler || (Array.isArray(p.brawlers) ? p.brawlers[0] : null) || {};
-    return { name: clip(p.name, 30), tag: clip(p.tag, 16), brawler: clip(br.name, 24), trophies: br.trophies ?? null, power: br.power ?? null,
+    return { name: clip(p.name, 30), tag: clip(p.tag, 16), brawler: clip(br.name, 24), brawlerId: Number.isInteger(br.id) ? br.id : null, trophies: br.trophies ?? null, power: br.power ?? null,
       me: String(p.tag || '').replace('#', '') === tag, star: !!(b.starPlayer && b.starPlayer.tag === p.tag) };
   };
   let groups = [];
@@ -1485,6 +1485,21 @@ async function pollTrackers() {
   } finally { trackerBusy = false; }
 }
 setInterval(pollTrackers, CFG.bsInterval * 1000).unref();
+
+// Tracker für den normalen Discord-Server (/denkotracker, /tokiotracker) – startet nur mit DISCORD_BOT_TOKEN
+if (env('DISCORD_BOT_TOKEN')) {
+  require('./discord-tracker.js')({
+    db, bsFetch, bsError, battleEmbed, normTag,
+    hasApiKey: () => !!CFG.bsKey,
+    token: env('DISCORD_BOT_TOKEN'),
+    apiBase: env('DISCORD_API_URL', 'https://discord.com/api/v10'),
+    interval: CFG.bsInterval,
+    slots: [
+      { key: 'denko', label: 'Denko', channel: env('DENKO_CHANNEL_ID', '1580293670492577812') },
+      { key: 'tokio', label: 'Tokio', channel: env('TOKIO_CHANNEL_ID', '1580293760439287966') },
+    ],
+  });
+}
 
 // ===========================================================================
 server.listen(CFG.port, CFG.host, () => {

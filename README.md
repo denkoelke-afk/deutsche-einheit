@@ -46,6 +46,18 @@ Wer das darf: Owner und Rollen mit dem Recht `tracker` (`/role perms Mod +tracke
 
 Optional: `BRAWLSTARS_API_URL` (Standard `https://bsproxy.royaleapi.dev/v1`), `TRACKER_INTERVAL_SEC` (Standard 60).
 
+### Tracker für den normalen Discord-Server
+
+Slash-Befehle (nur im jeweiligen Channel, Posts gehen nur dorthin):
+- `/denkotracker spieler1 [spieler2 … spieler6]` → Channel `1580293670492577812`
+- `/tokiotracker spieler1 [spieler2 … spieler6]` → Channel `1580293760439287966`
+- `/stopdenkotracker`, `/stoptokiotracker` → stoppt den Tracker und entfernt alle Spieler
+
+Einrichten: Im Discord Developer Portal bei deiner App → *Bot* → *Reset Token* → Token in Railway als
+`DISCORD_BOT_TOKEN` speichern. Bot einladen:
+`https://discord.com/oauth2/authorize?client_id=DEINE_CLIENT_ID&scope=bot%20applications.commands&permissions=19456`
+Optional: `DENKO_CHANNEL_ID`, `TOKIO_CHANNEL_ID`. Braucht ebenfalls `BRAWLSTARS_API_KEY`.
+
 ## Rate-Limits (ähnlich wie bei Discord)
 
 | Was | Limit |
