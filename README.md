@@ -12,6 +12,24 @@ Anonymer Chat im Discord-Stil für einen festen Kreis von Leuten.
 - Online-/Offline-Liste, Anzeige „schreibt…“, ungelesene Channels, Zähler für Erwähnungen, Handy-Ansicht
 - **Alles wird gespeichert** (SQLite in `data/chat.db`, Bilder in `data/uploads/`)
 
+## Befehle (im Chat eintippen, `/` zeigt Vorschläge)
+
+| Befehl | Wer darf das |
+|---|---|
+| `/help`, `/nick <name>`, `/roles`, `/perms` | alle |
+| `/timeout @nick 10m [grund]`, `/untimeout @nick` | Recht `timeout` |
+| `/ban @nick [grund]`, `/unban nick`, `/bans` | Recht `ban` |
+| `/whitelist <discord-id>`, `/unwhitelist <discord-id>` | Recht `whitelist` |
+| `/purge <1-100>` | Recht `nachrichten` |
+| `/slowmode <sekunden>` | Recht `channels` |
+| `/role create Mod #ff0000` · `/role perms Mod ban,timeout` · `/role give @nick Mod` · `/role take` · `/role color` · `/role rename` · `/role position` · `/role delete` | Recht `rollen` |
+
+Rechte-Namen: `admin, channels, erstellen, nachrichten, rollen, ban, timeout, whitelist, everyone, uploads`.
+`/role perms everyone uploads,erstellen` setzt, was *alle* dürfen. Owner (ADMIN_DISCORD_IDS) dürfen immer alles und können nicht gebannt werden.
+Auf dem Handy: Namen antippen → Timeout / Bannen / Rolle per Knopf.
+
+**Screenshot-Schutz:** Wasserzeichen mit Nick, Inhalt wird unscharf sobald das Fenster nicht aktiv ist, Druck-Taste wird erkannt und allen gemeldet, Kopieren/Rechtsklick/Drucken gesperrt. Ehrlich: Handy-Screenshots (Power+Leiser) kann keine Website technisch verhindern – das Wasserzeichen zeigt dann aber, von wem der Screenshot kommt.
+
 ## Rate-Limits (ähnlich wie bei Discord)
 
 | Was | Limit |

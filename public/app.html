@@ -2,8 +2,13 @@
 <html lang="de">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0b0418">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="format-detection" content="telephone=no">
   <title>Deutsche Einheit</title>
   <link rel="icon" href="/static/icon.svg">
   <link rel="stylesheet" href="/static/style.css">
@@ -11,7 +16,6 @@
 </head>
 <body class="app">
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-  <div class="grain" aria-hidden="true"></div>
   <div class="splash" aria-hidden="true">
     <div class="splash-inner">
       <div class="brand-title"><span class="glitch" data-text="Deutsche">Deutsche</span><br><span class="glitch" data-text="Einheit">Einheit</span></div>
@@ -19,89 +23,110 @@
       <div class="splash-bar"></div>
     </div>
   </div>
-  <!-- Linke Spalte: Channels -->
-  <nav id="sidebar" class="sidebar">
-    <header class="sidebar-head">
-      <span id="appName">Deutsche Einheit</span>
-    </header>
-    <div class="channel-section">
-      <span>Text-Channels</span>
-      <button id="btnNewChannel" class="icon-btn" title="Channel erstellen" aria-label="Channel erstellen">＋</button>
-    </div>
-    <ul id="channelList" class="channel-list"></ul>
-    <footer class="user-panel">
-      <div class="avatar" id="meAvatar"></div>
-      <div class="user-panel-name">
-        <strong id="meNick">…</strong>
-        <span class="small" id="connState">verbinde…</span>
+
+  <div class="layout">
+    <!-- Channels -->
+    <nav id="sidebar" class="sidebar panel">
+      <header class="sidebar-head">
+        <span id="appName">Deutsche Einheit</span>
+        <span class="flag-mini" aria-hidden="true"></span>
+      </header>
+      <div class="channel-section">
+        <span>Text-Channels</span>
+        <button id="btnNewChannel" class="icon-btn" title="Channel erstellen" aria-label="Channel erstellen">＋</button>
       </div>
-      <button id="btnNick" class="icon-btn" title="Nickname ändern" aria-label="Nickname ändern">✎</button>
-      <button id="btnNotify" class="icon-btn" title="Benachrichtigungen" aria-label="Benachrichtigungen">🔔</button>
-      <button id="btnLogout" class="icon-btn" title="Abmelden" aria-label="Abmelden">⎋</button>
-    </footer>
-  </nav>
+      <ul id="channelList" class="channel-list"></ul>
+      <footer class="user-panel">
+        <div class="avatar" id="meAvatar"></div>
+        <div class="user-panel-name">
+          <strong id="meNick">…</strong>
+          <span class="small"><span id="meRole">Mitglied</span> · <span id="connState">verbinde…</span></span>
+        </div>
+        <button id="btnNick" class="icon-btn" title="Nickname ändern" aria-label="Nickname ändern">✎</button>
+        <button id="btnNotify" class="icon-btn" title="Benachrichtigungen" aria-label="Benachrichtigungen">🔔</button>
+        <button id="btnLogout" class="icon-btn" title="Abmelden" aria-label="Abmelden">⏻</button>
+      </footer>
+    </nav>
 
-  <!-- Mitte: Chat -->
-  <main class="chat">
-    <header class="chat-head">
-      <button id="btnToggleSidebar" class="icon-btn mobile-only" aria-label="Channels">☰</button>
-      <span class="hash">#</span>
-      <strong id="chName"></strong>
-      <span id="chTopic" class="topic"></span>
-      <span class="spacer"></span>
-      <button id="btnChSettings" class="icon-btn" title="Channel-Einstellungen" aria-label="Channel-Einstellungen" hidden>⚙</button>
-      <button id="btnToggleMembers" class="icon-btn" title="Mitglieder" aria-label="Mitglieder">👥</button>
-    </header>
+    <!-- Chat -->
+    <main class="chat panel">
+      <header class="chat-head">
+        <button id="btnToggleSidebar" class="icon-btn mobile-only" aria-label="Channels">☰<span id="drawerBadge" class="dot-badge" hidden></span></button>
+        <span class="hash">#</span>
+        <div class="chat-title">
+          <strong id="chName"></strong>
+          <span id="chTopic" class="topic"></span>
+        </div>
+        <span id="chSlow" class="slow-pill" hidden></span>
+        <span class="spacer"></span>
+        <button id="btnChSettings" class="icon-btn" title="Channel-Einstellungen" aria-label="Channel-Einstellungen" hidden>⚙</button>
+        <button id="btnToggleMembers" class="icon-btn members-btn" title="Mitglieder" aria-label="Mitglieder">👥<span id="onlineCount" class="count-pill">0</span></button>
+      </header>
 
-    <div id="messages" class="messages" tabindex="0"></div>
-
-    <div class="composer-wrap">
-      <div id="typing" class="typing"></div>
-      <div id="replyBar" class="reply-bar" hidden>
-        <span>Antwort an <strong id="replyNick"></strong></span>
-        <button id="btnCancelReply" class="icon-btn" aria-label="Antwort abbrechen">✕</button>
+      <div class="messages-wrap">
+        <div id="messages" class="messages" tabindex="0"></div>
+        <div id="watermark" class="watermark" aria-hidden="true"></div>
       </div>
-      <div id="attachBar" class="attach-bar" hidden>
-        <img id="attachPreview" alt="">
-        <span id="attachStatus" class="small"></span>
-        <button id="btnCancelAttach" class="icon-btn" aria-label="Bild entfernen">✕</button>
+
+      <div class="composer-wrap">
+        <div id="typing" class="typing"></div>
+        <div id="popup" class="popup" hidden></div>
+        <div id="replyBar" class="reply-bar" hidden>
+          <span>Antwort an <strong id="replyNick"></strong></span>
+          <button id="btnCancelReply" class="icon-btn" aria-label="Antwort abbrechen">✕</button>
+        </div>
+        <div id="attachBar" class="attach-bar" hidden>
+          <div id="attachPreview" class="attach-preview"></div>
+          <span id="attachStatus" class="small"></span>
+          <button id="btnCancelAttach" class="icon-btn" aria-label="Datei entfernen">✕</button>
+        </div>
+        <form id="composer" class="composer" autocomplete="off">
+          <label id="uploadBtn" class="icon-btn upload-btn" title="Bild oder Video senden" aria-label="Bild oder Video senden">
+            ＋<input id="fileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/quicktime" hidden>
+          </label>
+          <textarea id="input" rows="1" maxlength="2000" placeholder="Nachricht…" enterkeyhint="send" autocapitalize="sentences"></textarea>
+          <button type="submit" class="send-btn" aria-label="Senden">➤</button>
+        </form>
       </div>
-      <div id="mentionPopup" class="mention-popup" hidden></div>
-      <form id="composer" class="composer" autocomplete="off">
-        <label class="icon-btn upload-btn" title="Bild hochladen" aria-label="Bild hochladen">
-          ＋<input id="fileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
-        </label>
-        <textarea id="input" rows="1" maxlength="2000" placeholder="Nachricht…"></textarea>
-        <button type="submit" class="send-btn" aria-label="Senden">➤</button>
-      </form>
-    </div>
-  </main>
+      <div class="shield-msg" aria-hidden="true">🔒<span>Geschützt</span></div>
+    </main>
 
-  <!-- Rechte Spalte: Mitglieder -->
-  <aside id="members" class="members"></aside>
+    <!-- Mitglieder -->
+    <aside id="members" class="members panel"></aside>
+  </div>
 
+  <div id="backdrop" class="backdrop" hidden></div>
+  <div id="popBackdrop" class="backdrop pop-backdrop" hidden></div>
+  <div id="userPop" class="user-pop" hidden></div>
+  <div id="reactPicker" class="react-picker" hidden></div>
   <div id="toast" class="toast" hidden></div>
+  <div id="lightbox" class="lightbox" hidden><img id="lightboxImg" alt="" draggable="false"></div>
+  <div id="blocker" class="blocker" hidden>
+    <div class="card">
+      <div id="blockerIcon" class="blocker-icon"></div>
+      <h1 id="blockerTitle" class="info-title"></h1>
+      <p id="blockerText"></p>
+    </div>
+  </div>
 
-  <!-- Dialoge -->
   <dialog id="dlgChannel">
     <form method="dialog" id="formChannel">
       <h2 id="dlgChannelTitle">Channel erstellen</h2>
-      <label>Name<input id="chInputName" maxlength="32" required placeholder="neuer-channel"></label>
-      <label>Beschreibung<input id="chInputTopic" maxlength="200" placeholder="Worum geht's?"></label>
+      <label>Name<input id="chInputName" maxlength="32" required placeholder="neuer-channel" autocomplete="off"></label>
+      <label>Beschreibung<input id="chInputTopic" maxlength="200" placeholder="Worum geht's?" autocomplete="off"></label>
       <div class="dlg-actions">
-        <button type="button" id="btnDeleteChannel" class="btn btn-danger" hidden>Channel löschen</button>
+        <button type="button" id="btnDeleteChannel" class="btn btn-danger" hidden>Löschen</button>
         <span class="spacer"></span>
         <button type="button" class="btn btn-ghost" data-close>Abbrechen</button>
         <button type="submit" class="btn">Speichern</button>
       </div>
     </form>
   </dialog>
-
   <dialog id="dlgNick">
     <form method="dialog" id="formNick">
       <h2>Nickname ändern</h2>
       <p class="small">Das ist alles, was andere von dir sehen. Nimm nichts, was dich verrät.</p>
-      <label>Nickname<input id="nickInput" maxlength="32" required></label>
+      <label>Nickname<input id="nickInput" maxlength="32" required autocomplete="off"></label>
       <div class="dlg-actions">
         <span class="spacer"></span>
         <button type="button" class="btn btn-ghost" data-close>Abbrechen</button>
@@ -109,7 +134,5 @@
       </div>
     </form>
   </dialog>
-
-  <div id="reactPicker" class="react-picker" hidden></div>
 </body>
 </html>

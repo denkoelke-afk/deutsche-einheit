@@ -3,90 +3,87 @@
   const $ = (id) => document.getElementById(id);
   const el = {
     messages: $('messages'), input: $('input'), channelList: $('channelList'), members: $('members'),
-    typing: $('typing'), mentionPopup: $('mentionPopup'), picker: $('reactPicker'), toast: $('toast'),
+    typing: $('typing'), popup: $('popup'), picker: $('reactPicker'), toast: $('toast'), pop: $('userPop'),
   };
+  const isTouch = matchMedia('(hover: none), (pointer: coarse)').matches;
+  const isMobile = () => matchMedia('(max-width: 860px)').matches;
 
-  // ------------------------------------------------------------------ Zustand
+  // ================================================================ Zustand
   const S = {
-    me: null,
-    appName: 'Deutsche Einheit',
-    channels: new Map(),
-    users: new Map(),
-    current: null,
-    msgs: new Map(),      // channelId -> [message]
-    done: new Map(),      // channelId -> true wenn ganze History geladen
-    loadingOlder: false,
-    reactions: [],
-    maxUploadMb: 8,
-    replyTo: null,        // message
-    attachment: null,     // { id, url }
-    uploading: false,
-    editing: null,        // message id
-    editDraft: '',
-    typing: new Map(),    // channelId -> Map(userId -> expires)
-    unread: new Set(),
-    mentions: new Map(),  // channelId -> count
-    ws: null,
-    retry: 0,
-    lastTypingSent: 0,
-    lastSent: null,
-    mention: { open: false, items: [], sel: 0, start: 0 },
+    me: null, appName: 'Deutsche Einheit',
+    channels: new Map(), users: new Map(), roles: [], everyonePerms: 0, permInfo: [], allPerms: 0, commands: [],
+    current: null, msgs: new Map(), done: new Map(), notices: new Map(), loadingOlder: false,
+    reactions: [], maxUploadMb: 8, maxVideoMb: 50,
+    replyTo: null, attachment: null, uploading: false, editing: null, editDraft: '',
+    typing: new Map(), unread: new Set(), mentions: new Map(),
+    ws: null, retry: 0, lastTypingSent: 0, lastSent: null, noticeSeq: 0,
+    popup: { open: false, items: [], sel: 0, mode: null, start: 0 },
   };
-
+  const P = { ADMIN: 1, MANAGE_CHANNELS: 2, MANAGE_MESSAGES: 4, MANAGE_ROLES: 8, BAN: 16, TIMEOUT: 32, WHITELIST: 64, MENTION_EVERYONE: 128, UPLOAD: 256, CREATE_CHANNELS: 512 };
   const store = {
-    get(k, def) { try { const v = localStorage.getItem(k); return v === null ? def : JSON.parse(v); } catch { return def; } },
+    get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   };
   let lastRead = store.get('lastRead', {});
 
-  // ------------------------------------------------------------------ Helfer
+  // ================================================================ Helfer
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const userOf = (id) => S.users.get(id) || { id, nick: 'unbekannt', online: false };
-  const color = (id) => `hsl(${(id * 137) % 360} 55% 45%)`;
-  const nickIndex = () => {
-    const m = new Map();
-    for (const u of S.users.values()) m.set(u.nick.toLowerCase(), u);
-    return m;
-  };
+  const userOf = (id) => S.users.get(id) || { id, nick: 'unbekannt', online: false, roles: [] };
+  const roleById = (id) => S.roles.find((r) => r.id === id);
+  const isVideo = (name) => /\.(mp4|webm)$/i.test(name || '');
+  const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
-  function avatar(user, big = false, dot = false) {
-    const a = document.createElement('div');
-    a.className = 'avatar' + (big ? ' big' : '');
-    a.style.background = color(user.id);
-    a.textContent = (user.nick[0] || '?').toUpperCase();
-    if (dot && user.online) { const d = document.createElement('span'); d.className = 'dot'; a.append(d); }
+  function topRole(u) {
+    let best = null;
+    for (const id of u.roles || []) { const r = roleById(id); if (r && (!best || r.position > best.position)) best = r; }
+    return best;
+  }
+  function nickColor(u) {
+    if (u.owner) return '#facc15';
+    const r = topRole(u);
+    return r ? r.color : `hsl(${(u.id * 137) % 360} 75% 74%)`;
+  }
+  function permsOf(u) {
+    if (!u) return 0;
+    if (u.owner) return S.allPerms;
+    let p = S.everyonePerms;
+    for (const id of u.roles || []) { const r = roleById(id); if (r) p |= r.perms; }
+    return p & P.ADMIN ? S.allPerms : p;
+  }
+  const meUser = () => S.users.get(S.me?.id) || S.me;
+  const can = (perm) => (permsOf(meUser()) & perm) === perm;
+  const timeoutLeft = () => Math.max(0, (meUser()?.timeout_until || 0) - Date.now());
+
+  function avatar(u, size = '', dot = false) {
+    const a = h('div', 'avatar ' + size);
+    a.style.background = `linear-gradient(135deg, hsl(${(u.id * 137) % 360} 70% 55%), hsl(${(u.id * 137 + 60) % 360} 70% 40%))`;
+    a.textContent = (u.nick[0] || '?').toUpperCase();
+    if (dot) a.append(h('span', 'dot' + (u.online ? ' on' : '')));
     return a;
   }
-
-  function fmtTime(ts) {
-    return new Date(ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-  }
+  const fmtTime = (ts) => new Date(ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
   function fmtStamp(ts) {
-    const d = new Date(ts);
-    const today = new Date();
-    const yest = new Date(); yest.setDate(today.getDate() - 1);
-    if (d.toDateString() === today.toDateString()) return 'Heute um ' + fmtTime(ts);
-    if (d.toDateString() === yest.toDateString()) return 'Gestern um ' + fmtTime(ts);
+    const d = new Date(ts); const t = new Date(); const y = new Date(); y.setDate(t.getDate() - 1);
+    if (d.toDateString() === t.toDateString()) return 'Heute um ' + fmtTime(ts);
+    if (d.toDateString() === y.toDateString()) return 'Gestern um ' + fmtTime(ts);
     return d.toLocaleDateString('de-DE') + ' ' + fmtTime(ts);
   }
-
   let toastTimer;
-  function toast(text, ok = false) {
+  function toast(text, kind = 'error') {
     el.toast.textContent = text;
-    el.toast.className = 'toast' + (ok ? ' ok' : '');
+    el.toast.className = 'toast ' + kind;
     el.toast.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.toast.hidden = true; }, 4000);
+    toastTimer = setTimeout(() => { el.toast.hidden = true; }, 3800);
   }
-
   function send(obj) {
-    if (!S.ws || S.ws.readyState !== 1) { toast('Nicht verbunden – versuche es gleich nochmal'); return false; }
+    if (!S.ws || S.ws.readyState !== 1) { toast('Nicht verbunden – kurz warten'); return false; }
     S.ws.send(JSON.stringify(obj));
     return true;
   }
 
-  // ------------------------------------------------------------------ Markdown (sicher: erst escapen, dann formatieren)
+  // ================================================================ Markdown (erst escapen, dann formatieren)
   const NICK_RE = /@([\p{L}\p{N}_.-]{2,32})/gu;
   function md(src) {
     let s = esc(src);
@@ -95,10 +92,9 @@
     s = s.replace(/```(?:[a-z0-9+-]*\n)?([\s\S]*?)```/g, (_, c) => hold(`<pre><code>${c}</code></pre>`));
     s = s.replace(/`([^`\n]+)`/g, (_, c) => hold(`<code>${c}</code>`));
     s = s.replace(/https?:\/\/[^\s<]*[^\s<.,:;'")\]!?]/g, (u) => hold(`<a href="${u}" target="_blank" rel="noopener noreferrer nofollow">${u}</a>`));
-    const nicks = nickIndex();
+    const nicks = new Map([...S.users.values()].map((u) => [u.nick.toLowerCase(), u]));
     s = s.replace(NICK_RE, (all, name) => {
-      let n = name;
-      let tail = '';
+      let n = name; let tail = '';
       while (n.length >= 2) {
         const low = n.toLowerCase();
         if (low === 'everyone' || low === 'here' || nicks.has(low)) {
@@ -106,39 +102,31 @@
           return hold(`<span class="mention" data-nick="${esc(shown)}">@${esc(shown)}</span>`) + tail;
         }
         if (!/[.\-]$/.test(n)) break;
-        tail = n.slice(-1) + tail;
-        n = n.slice(0, -1);
+        tail = n.slice(-1) + tail; n = n.slice(0, -1);
       }
       return all;
     });
-    s = s
-      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-      .replace(/__(.+?)__/g, '<u>$1</u>')
-      .replace(/\*(.+?)\*/g, '<em>$1</em>')
-      .replace(/~~(.+?)~~/g, '<s>$1</s>')
+    s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/__(.+?)__/g, '<u>$1</u>')
+      .replace(/\*(.+?)\*/g, '<em>$1</em>').replace(/~~(.+?)~~/g, '<s>$1</s>')
       .replace(/\|\|(.+?)\|\|/g, '<span class="spoiler">$1</span>')
-      .replace(/^&gt; (.*)$/gm, '<blockquote>$1</blockquote>')
-      .replace(/<\/blockquote>\n<blockquote>/g, '\n');
+      .replace(/^&gt; (.*)$/gm, '<blockquote>$1</blockquote>').replace(/<\/blockquote>\n<blockquote>/g, '\n').replace(/<\/blockquote>\n/g, '</blockquote>');
     return s.replace(/\u0000(\d+)\u0000/g, (_, i) => keep[Number(i)]);
   }
-
   function mentionsMe(m) {
     if (!S.me || m.author_id === S.me.id) return false;
     if (m.reply && m.reply.author_id === S.me.id) return true;
     const c = m.content || '';
     if (/@(everyone|here)(?![\p{L}\p{N}_-])/iu.test(c)) return true;
-    return new RegExp('@' + escRe(S.me.nick) + '(?![\\p{L}\\p{N}_-])', 'iu').test(c);
+    return new RegExp('@' + escRe(meUser().nick) + '(?![\\p{L}\\p{N}_-])', 'iu').test(c);
   }
 
-  // ------------------------------------------------------------------ Verbindung
-  function setConn(text) { $('connState').textContent = text; }
-
+  // ================================================================ Verbindung
+  const setConn = (t, ok) => { $('connState').textContent = t; $('connState').classList.toggle('ok', !!ok); };
   function connect() {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
     S.ws = ws;
     setConn('verbinde…');
-    ws.onopen = () => { S.retry = 0; setConn('online'); };
+    ws.onopen = () => { S.retry = 0; setConn('online', true); };
     ws.onmessage = (e) => {
       let m;
       try { m = JSON.parse(e.data); } catch { return; }
@@ -146,122 +134,101 @@
     };
     ws.onclose = (e) => {
       setConn('getrennt');
+      if (e.code === 4003) return showBlocker('🔨', 'Du wurdest gebannt', 'Du hast keinen Zugang mehr zu diesem Server.');
       if (e.code === 4001) { location.href = '/'; return; }
-      const delay = Math.min(30_000, 1000 * 2 ** S.retry++);
+      const delay = Math.min(20_000, 800 * 2 ** S.retry++) + Math.random() * 500;
       setTimeout(() => {
-        // Prüfen, ob wir überhaupt noch eingeloggt sind
         fetch('/api/me', { cache: 'no-store' })
           .then((r) => { if (r.status === 401) location.href = '/'; else connect(); })
           .catch(() => connect());
       }, delay);
     };
   }
+  function showBlocker(icon, title, text) {
+    $('blockerIcon').textContent = icon;
+    $('blockerTitle').textContent = title;
+    $('blockerText').textContent = text;
+    $('blocker').hidden = false;
+  }
 
-  // ------------------------------------------------------------------ Server-Events
+  // ================================================================ Server-Events
   function handle(m) {
     switch (m.op) {
       case 'ready': {
-        S.me = m.me;
-        S.appName = m.appName || 'Deutsche Einheit';
-        S.reactions = m.reactions || [];
-        S.maxUploadMb = m.maxUploadMb || 8;
+        Object.assign(S, {
+          me: m.me, appName: m.appName || S.appName, reactions: m.reactions || [], maxUploadMb: m.maxUploadMb || 8,
+          maxVideoMb: m.maxVideoMb || 50, roles: m.roles || [], everyonePerms: m.everyonePerms || 0,
+          permInfo: m.perms || [], allPerms: m.allPerms || 1023, commands: m.commands || [],
+        });
         $('appName').textContent = S.appName;
-        S.users.clear();
-        m.users.forEach((u) => S.users.set(u.id, u));
-        S.channels.clear();
-        m.channels.forEach((c) => S.channels.set(c.id, c));
-        S.msgs.clear();
-        S.done.clear();
-        S.unread.clear();
+        document.title = S.appName;
+        S.users.clear(); m.users.forEach((u) => S.users.set(u.id, u));
+        S.channels.clear(); m.channels.forEach((c) => S.channels.set(c.id, c));
+        S.msgs.clear(); S.done.clear(); S.unread.clear(); nodeCache.clear();
         for (const c of S.channels.values()) if (c.last_id && c.last_id > (lastRead[c.id] || 0)) S.unread.add(c.id);
-        for (const id of S.mentions.keys()) if (!S.channels.has(id)) S.mentions.delete(id);
-        renderMe();
-        renderMembers();
+        renderMe(); renderMembers(); updateWatermark(); updateComposerState();
         const saved = store.get('lastChannel', null);
-        const target = S.channels.has(S.current) ? S.current : S.channels.has(saved) ? saved : [...S.channels.keys()][0];
-        selectChannel(target);
+        selectChannel(S.channels.has(S.current) ? S.current : S.channels.has(saved) ? saved : [...S.channels.keys()][0]);
         break;
       }
       case 'history': {
         const list = S.msgs.get(m.channel) || [];
+        S.done.set(m.channel, m.done);
+        S.loadingOlder = false;
         if (m.before) {
-          const box = el.messages;
-          const prevH = box.scrollHeight;
-          const prevTop = box.scrollTop;
+          const box = el.messages; const prevH = box.scrollHeight; const prevTop = box.scrollTop;
           S.msgs.set(m.channel, [...m.messages, ...list]);
-          S.done.set(m.channel, m.done);
-          S.loadingOlder = false;
-          if (m.channel === S.current) {
-            renderMessages(false);
-            box.scrollTop = prevTop + (box.scrollHeight - prevH);
-          }
+          if (m.channel === S.current) { renderMessages(); box.scrollTop = prevTop + (box.scrollHeight - prevH); }
         } else {
           S.msgs.set(m.channel, m.messages);
-          S.done.set(m.channel, m.done);
-          S.loadingOlder = false;
           if (m.channel === S.current) {
-            renderMessages(false);
-            scrollBottom();
-            markRead();
-            // Passt alles auf den Bildschirm? Dann direkt ältere nachladen.
-            if (!m.done && m.messages.length && el.messages.scrollHeight <= el.messages.clientHeight) {
-              S.loadingOlder = true;
-              send({ op: 'history', channel: m.channel, before: m.messages[0].id });
-            }
+            renderMessages(); scrollBottom(); markRead();
+            if (!m.done && m.messages.length && el.messages.scrollHeight <= el.messages.clientHeight) loadOlder();
           }
         }
         break;
       }
       case 'message': onMessage(m.message); break;
-      case 'message_update': {
-        forEachLoaded((msg) => {
-          if (msg.id === m.message.id) { msg.content = m.message.content; msg.edited = m.message.edited; }
-          if (msg.reply && msg.reply.id === m.message.id) msg.reply.content = m.message.content.slice(0, 120);
+      case 'message_update':
+        forEachLoaded((x) => {
+          if (x.id === m.message.id) { x.content = m.message.content; x.edited = m.message.edited; }
+          if (x.reply && x.reply.id === m.message.id) x.reply.content = m.message.content.slice(0, 120);
         });
-        if (S.current === m.message.channel_id) renderMessages(true);
+        if (S.current === m.message.channel_id) renderMessages();
         break;
-      }
-      case 'message_delete': {
-        const list = S.msgs.get(m.channel_id);
-        if (list) S.msgs.set(m.channel_id, list.filter((x) => x.id !== m.id));
-        forEachLoaded((msg) => { if (msg.reply && msg.reply.id === m.id) msg.reply = { id: m.id, deleted: true }; });
-        if (S.replyTo && S.replyTo.id === m.id) setReply(null);
-        if (S.editing === m.id) S.editing = null;
-        if (S.current === m.channel_id) renderMessages(true);
-        break;
-      }
+      case 'message_delete': removeMessages(m.channel_id, [m.id]); break;
+      case 'messages_purged': removeMessages(m.channel_id, m.ids); break;
       case 'reaction': {
-        const msg = (S.msgs.get(m.channel_id) || []).find((x) => x.id === m.message_id);
-        if (msg) {
-          const users = msg.reactions[m.emoji] || [];
-          msg.reactions[m.emoji] = m.added ? [...users.filter((u) => u !== m.user_id), m.user_id] : users.filter((u) => u !== m.user_id);
-          if (!msg.reactions[m.emoji].length) delete msg.reactions[m.emoji];
-          if (S.current === m.channel_id) renderMessages(true);
-        }
+        const x = (S.msgs.get(m.channel_id) || []).find((y) => y.id === m.message_id);
+        if (!x) break;
+        const users = (x.reactions[m.emoji] || []).filter((u) => u !== m.user_id);
+        if (m.added) users.push(m.user_id);
+        if (users.length) x.reactions[m.emoji] = users; else delete x.reactions[m.emoji];
+        if (S.current === m.channel_id) renderMessages();
         break;
       }
-      case 'typing': {
+      case 'typing':
         if (m.user_id === S.me.id) break;
         if (!S.typing.has(m.channel)) S.typing.set(m.channel, new Map());
         S.typing.get(m.channel).set(m.user_id, Date.now() + 6000);
         renderTyping();
         break;
-      }
-      case 'presence':
       case 'user_update': {
-        const old = S.users.get(m.user.id);
-        S.users.set(m.user.id, { ...old, ...m.user });
-        if (S.me && m.user.id === S.me.id) { S.me.nick = m.user.nick; renderMe(); }
-        renderMembers();
-        if (m.op === 'user_update') renderMessages(true);
+        S.users.set(m.user.id, m.user);
+        if (m.user.id === S.me.id) { S.me.nick = m.user.nick; renderMe(); updateWatermark(); updateComposerState(); }
+        renderMembers(); renderMessages(); renderHeader();
+        if (el.pop.dataset.uid == m.user.id && !el.pop.hidden) openUserPop(m.user.id);
         break;
       }
-      case 'channel_create': {
+      case 'roles':
+        S.roles = m.roles; S.everyonePerms = m.everyonePerms;
+        renderMembers(); renderMessages(); renderHeader(); updateComposerState();
+        break;
+      case 'channel_create':
         S.channels.set(m.channel.id, m.channel);
         renderChannels();
         if (m.channel.creator_id === S.me.id) selectChannel(m.channel.id);
         break;
-      }
       case 'channel_update': {
         const c = S.channels.get(m.channel.id);
         if (c) Object.assign(c, m.channel);
@@ -269,88 +236,74 @@
         if (S.current === m.channel.id) renderHeader();
         break;
       }
-      case 'channel_delete': {
-        S.channels.delete(m.id);
-        S.msgs.delete(m.id);
-        S.unread.delete(m.id);
-        S.mentions.delete(m.id);
-        if (S.current === m.id) {
-          toast('Dieser Channel wurde gelöscht');
-          selectChannel([...S.channels.keys()][0]);
-        } else renderChannels();
+      case 'channel_delete':
+        S.channels.delete(m.id); S.msgs.delete(m.id); S.unread.delete(m.id); S.mentions.delete(m.id);
+        if (S.current === m.id) { toast('Dieser Channel wurde gelöscht', 'info'); selectChannel([...S.channels.keys()][0]); } else renderChannels();
         updateTitle();
         break;
-      }
-      case 'error': {
+      case 'notice': addNotice(m.text, m.kind, m.channel); break;
+      case 'error':
         toast(m.message || 'Fehler');
-        // Wenn die Nachricht wegen Rate-Limit nicht ankam: Text zurückholen
-        if (S.lastSent && Date.now() - S.lastSent.ts < 3000 && !el.input.value) {
-          el.input.value = S.lastSent.content;
-          autoGrow();
-        }
+        if (S.lastSent && Date.now() - S.lastSent.ts < 3000 && !el.input.value) { el.input.value = S.lastSent.content; autoGrow(); }
         S.lastSent = null;
         break;
-      }
     }
   }
-
-  function forEachLoaded(fn) {
-    for (const list of S.msgs.values()) list.forEach(fn);
+  const forEachLoaded = (fn) => { for (const l of S.msgs.values()) l.forEach(fn); };
+  function removeMessages(channelId, ids) {
+    const set = new Set(ids);
+    const list = S.msgs.get(channelId);
+    if (list) S.msgs.set(channelId, list.filter((x) => !set.has(x.id)));
+    forEachLoaded((x) => { if (x.reply && set.has(x.reply.id)) x.reply = { id: x.reply.id, deleted: true }; });
+    if (S.replyTo && set.has(S.replyTo.id)) setReply(null);
+    if (set.has(S.editing)) S.editing = null;
+    if (S.current === channelId) renderMessages();
   }
-
+  function addNotice(text, kind, channel) {
+    const ch = channel && S.channels.has(channel) ? channel : S.current;
+    if (!S.notices.has(ch)) S.notices.set(ch, []);
+    S.notices.get(ch).push({ id: ++S.noticeSeq, text, kind: kind || 'info', created: Date.now() });
+    if (ch === S.current) { const atBottom = isAtBottom(); renderMessages(); if (atBottom) scrollBottom(); }
+    if (kind === 'warn' || kind === 'mod') toast(text.split('\n')[0], kind === 'warn' ? 'warn' : 'info');
+  }
   function onMessage(msg) {
     const ch = S.channels.get(msg.channel_id);
     if (!ch) return;
     ch.last_id = msg.id;
-    const list = S.msgs.get(msg.channel_id);
-    if (list) list.push(msg);
-    const t = S.typing.get(msg.channel_id);
-    if (t) { t.delete(msg.author_id); renderTyping(); }
-
+    S.msgs.get(msg.channel_id)?.push(msg);
+    S.typing.get(msg.channel_id)?.delete(msg.author_id);
+    renderTyping();
     const mine = msg.author_id === S.me.id;
     if (mine) S.lastSent = null;
-    const visible = msg.channel_id === S.current && !document.hidden;
     if (msg.channel_id === S.current) {
       const atBottom = isAtBottom();
-      renderMessages(true);
+      renderMessages();
       if (atBottom || mine) scrollBottom();
     }
-    if (mine) { if (visible) markRead(); return; }
-    if (visible) { markRead(); return; }
-
+    if (mine || (msg.channel_id === S.current && !document.hidden)) { if (msg.channel_id === S.current) markRead(); return; }
     S.unread.add(msg.channel_id);
-    if (mentionsMe(msg)) {
-      S.mentions.set(msg.channel_id, (S.mentions.get(msg.channel_id) || 0) + 1);
-      notify(msg, ch);
-    }
-    renderChannels();
-    updateTitle();
+    if (mentionsMe(msg)) { S.mentions.set(msg.channel_id, (S.mentions.get(msg.channel_id) || 0) + 1); notify(msg, ch); }
+    renderChannels(); updateTitle();
   }
 
-  // ------------------------------------------------------------------ Benachrichtigungen
+  // ================================================================ Benachrichtigungen
   let audioCtx = null;
   function beep() {
     try {
       audioCtx ||= new AudioContext();
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
+      const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
       o.frequency.value = 880;
       g.gain.setValueAtTime(0.08, audioCtx.currentTime);
       g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.25);
-      o.connect(g).connect(audioCtx.destination);
-      o.start();
-      o.stop(audioCtx.currentTime + 0.25);
+      o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.25);
     } catch {}
   }
   function notify(msg, ch) {
     beep();
+    if (navigator.vibrate) navigator.vibrate(60);
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     try {
-      const n = new Notification(`${userOf(msg.author_id).nick} in #${ch.name}`, {
-        body: msg.content ? msg.content.slice(0, 140) : '[Bild]',
-        tag: 'ch-' + ch.id,
-        icon: '/static/icon.svg',
-      });
+      const n = new Notification(`${userOf(msg.author_id).nick} in #${ch.name}`, { body: msg.content ? msg.content.slice(0, 140) : '[Datei]', tag: 'ch-' + ch.id, icon: '/static/icon.svg' });
       n.onclick = () => { window.focus(); selectChannel(ch.id); n.close(); };
     } catch {}
   }
@@ -358,79 +311,63 @@
     try { audioCtx ||= new AudioContext(); } catch {}
     if (!('Notification' in window)) return toast('Dein Browser kann keine Benachrichtigungen');
     const p = await Notification.requestPermission();
-    toast(p === 'granted' ? 'Benachrichtigungen bei Erwähnungen sind an' : 'Benachrichtigungen sind blockiert', p === 'granted');
+    toast(p === 'granted' ? 'Benachrichtigungen bei Erwähnungen sind an' : 'Benachrichtigungen sind blockiert', p === 'granted' ? 'success' : 'error');
   };
-
   function updateTitle() {
     let total = 0;
     for (const n of S.mentions.values()) total += n;
     document.title = (total ? `(${total}) ` : S.unread.size ? '• ' : '') + S.appName;
   }
 
-  // ------------------------------------------------------------------ Channels
+  // ================================================================ Channels
   function selectChannel(id) {
     if (id == null || !S.channels.has(id)) return;
     S.current = id;
     store.set('lastChannel', id);
     S.editing = null;
     setReply(null);
-    document.body.classList.remove('show-sidebar');
-    renderChannels();
-    renderHeader();
-    renderTyping();
+    closeDrawers();
+    renderChannels(); renderHeader(); renderTyping();
+    nodeCache.clear();
+    el.messages.replaceChildren();
     if (!S.msgs.has(id)) {
-      S.msgs.set(id, []);
-      S.done.set(id, false);
-      el.messages.innerHTML = '<div class="loading-more">Lädt…</div>';
+      S.msgs.set(id, []); S.done.set(id, false);
+      el.messages.append(h('div', 'loading-more', 'Lädt…'));
       send({ op: 'history', channel: id });
-    } else {
-      renderMessages(false);
-      scrollBottom();
-      markRead();
-    }
-    if (window.matchMedia('(min-width: 801px)').matches) el.input.focus();
+    } else { renderMessages(); scrollBottom(); markRead(); }
+    if (!isTouch) el.input.focus();
   }
-
   function markRead() {
-    const id = S.current;
-    const ch = S.channels.get(id);
+    const ch = S.channels.get(S.current);
     if (!ch || document.hidden) return;
-    if (ch.last_id) { lastRead[id] = ch.last_id; store.set('lastRead', lastRead); }
-    S.unread.delete(id);
-    S.mentions.delete(id);
-    renderChannels();
-    updateTitle();
+    if (ch.last_id) { lastRead[ch.id] = ch.last_id; store.set('lastRead', lastRead); }
+    S.unread.delete(ch.id); S.mentions.delete(ch.id);
+    renderChannels(); updateTitle();
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) markRead(); });
-
   function renderChannels() {
-    const ul = el.channelList;
-    ul.replaceChildren();
-    for (const c of S.channels.values()) {
-      const li = document.createElement('li');
-      li.dataset.id = c.id;
-      if (c.id === S.current) li.classList.add('active');
-      if (S.unread.has(c.id) && c.id !== S.current) li.classList.add('unread');
-      const hash = document.createElement('span');
-      hash.textContent = '#';
-      const name = document.createElement('span');
-      name.className = 'ch-name';
-      name.textContent = c.name;
-      li.append(hash, name);
+    el.channelList.replaceChildren(...[...S.channels.values()].map((c) => {
+      const li = h('li');
+      li.classList.toggle('active', c.id === S.current);
+      li.classList.toggle('unread', S.unread.has(c.id) && c.id !== S.current);
+      li.append(h('span', 'hash', '#'), h('span', 'ch-name', c.name));
+      if (c.slowmode) li.append(h('span', 'ch-flag', '🐢'));
       const n = S.mentions.get(c.id);
-      if (n) { const b = document.createElement('span'); b.className = 'badge'; b.textContent = n > 99 ? '99+' : n; li.append(b); }
+      if (n) li.append(h('span', 'badge', n > 99 ? '99+' : String(n)));
       li.onclick = () => selectChannel(c.id);
-      ul.append(li);
-    }
+      return li;
+    }));
+    $('drawerBadge').hidden = ![...S.mentions.values()].some(Boolean);
   }
-
   function renderHeader() {
     const c = S.channels.get(S.current);
     if (!c) return;
     $('chName').textContent = c.name;
     $('chTopic').textContent = c.topic || '';
-    $('btnChSettings').hidden = !(S.me && (c.creator_id === S.me.id || S.me.admin));
-    el.input.placeholder = `Nachricht an #${c.name}`;
+    $('chSlow').hidden = !c.slowmode;
+    $('chSlow').textContent = c.slowmode ? `🐢 ${c.slowmode}s` : '';
+    $('btnChSettings').hidden = !(c.creator_id === S.me?.id || can(P.MANAGE_CHANNELS));
+    $('btnNewChannel').hidden = !(can(P.CREATE_CHANNELS) || can(P.MANAGE_CHANNELS));
+    if (!timeoutLeft()) el.input.placeholder = isMobile() ? `Nachricht an #${c.name}` : `Nachricht an #${c.name}  ·  / für Befehle`;
   }
 
   // Channel-Dialog
@@ -439,8 +376,7 @@
   $('btnNewChannel').onclick = () => {
     editingChannel = null;
     $('dlgChannelTitle').textContent = 'Channel erstellen';
-    $('chInputName').value = '';
-    $('chInputTopic').value = '';
+    $('chInputName').value = ''; $('chInputTopic').value = '';
     $('btnDeleteChannel').hidden = true;
     dlgChannel.showModal();
   };
@@ -449,405 +385,561 @@
     if (!c) return;
     editingChannel = c.id;
     $('dlgChannelTitle').textContent = 'Channel bearbeiten';
-    $('chInputName').value = c.name;
-    $('chInputTopic').value = c.topic || '';
+    $('chInputName').value = c.name; $('chInputTopic').value = c.topic || '';
     $('btnDeleteChannel').hidden = false;
     dlgChannel.showModal();
   };
   $('formChannel').onsubmit = (e) => {
     e.preventDefault();
-    const name = $('chInputName').value;
-    const topic = $('chInputTopic').value;
-    if (editingChannel) send({ op: 'channel_update', id: editingChannel, name, topic });
-    else send({ op: 'channel_create', name, topic });
+    const name = $('chInputName').value; const topic = $('chInputTopic').value;
+    send(editingChannel ? { op: 'channel_update', id: editingChannel, name, topic } : { op: 'channel_create', name, topic });
     dlgChannel.close();
   };
   $('btnDeleteChannel').onclick = () => {
     const c = S.channels.get(editingChannel);
-    if (c && confirm(`#${c.name} wirklich löschen? Alle Nachrichten darin sind dann weg.`)) {
-      send({ op: 'channel_delete', id: c.id });
-      dlgChannel.close();
-    }
+    if (c && confirm(`#${c.name} wirklich löschen? Alle Nachrichten darin sind dann weg.`)) { send({ op: 'channel_delete', id: c.id }); dlgChannel.close(); }
   };
   document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
 
-  // ------------------------------------------------------------------ Nachrichten anzeigen
-  function isAtBottom() {
-    const b = el.messages;
-    return b.scrollHeight - b.scrollTop - b.clientHeight < 80;
-  }
-  function scrollBottom() { el.messages.scrollTop = el.messages.scrollHeight; }
+  // ================================================================ Nachrichten (DOM wird nur geändert, wo nötig)
+  const nodeCache = new Map(); // key -> { el, sig }
+  const isAtBottom = () => el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 90;
+  const scrollBottom = () => { el.messages.scrollTop = el.messages.scrollHeight; };
 
-  function renderMessages(keepScroll) {
-    const box = el.messages;
-    const atBottom = isAtBottom();
-    const top = box.scrollTop;
+  function buildItems() {
     const list = S.msgs.get(S.current) || [];
-    const frag = document.createDocumentFragment();
+    const notes = S.notices.get(S.current) || [];
+    const items = [];
     const c = S.channels.get(S.current);
-    if (S.done.get(S.current)) {
-      const start = document.createElement('div');
-      start.className = 'channel-start';
-      start.innerHTML = `<h2>Willkommen in #${esc(c ? c.name : '')}</h2><div>Das ist der Anfang des Channels.</div>`;
-      frag.append(start);
-    } else if (list.length) {
-      const more = document.createElement('div');
-      more.className = 'loading-more';
-      more.textContent = 'Nach oben scrollen für ältere Nachrichten…';
-      frag.append(more);
-    }
+    if (S.done.get(S.current)) items.push({ key: 'start', sig: 'start:' + (c?.name || ''), make: () => {
+      const d = h('div', 'channel-start');
+      d.append(h('div', 'start-icon', '#'), h('h2', null, `Willkommen in #${c ? c.name : ''}`), h('p', null, 'Das ist der Anfang des Channels.'));
+      return d;
+    } });
+    else if (list.length) items.push({ key: 'more', sig: 'more', make: () => h('div', 'loading-more', 'Nach oben scrollen für ältere Nachrichten…') });
+
+    let ni = 0;
     let prev = null;
-    for (const m of list) { frag.append(renderMessage(m, prev)); prev = m; }
-    box.replaceChildren(frag);
-    if (keepScroll) box.scrollTop = atBottom ? box.scrollHeight : top;
+    const pushNotesUntil = (ts) => {
+      while (ni < notes.length && notes[ni].created <= ts) {
+        const n = notes[ni++];
+        items.push({ key: 'n' + n.id, sig: 'n' + n.id, make: () => renderNotice(n) });
+        prev = null;
+      }
+    };
+    for (const m of list) {
+      pushNotesUntil(m.created);
+      const u = userOf(m.author_id);
+      const grouped = !!(prev && prev.author_id === m.author_id && !m.reply && m.created - prev.created < 5 * 60_000);
+      const sig = JSON.stringify([m.content, m.edited, m.reactions, u.nick, nickColor(u), grouped, S.editing === m.id, m.reply, mentionsMe(m), can(P.MANAGE_MESSAGES)]);
+      const pm = prev;
+      items.push({ key: 'm' + m.id, sig, make: () => renderMessage(m, pm) });
+      prev = m;
+    }
+    pushNotesUntil(Infinity);
+    return items;
+  }
+
+  function renderMessages() {
+    const box = el.messages;
+    const items = buildItems();
+    const wanted = new Set(items.map((i) => i.key));
+    for (const [k, v] of nodeCache) if (!wanted.has(k)) { v.el.remove(); nodeCache.delete(k); }
+    [...box.children].forEach((c) => { if (!c.dataset.key) c.remove(); });
+    let cursor = box.firstElementChild;
+    for (const it of items) {
+      const cached = nodeCache.get(it.key);
+      if (cached && cached.sig === it.sig) {
+        if (cached.el !== cursor) box.insertBefore(cached.el, cursor);
+        else cursor = cursor.nextElementSibling;
+        continue;
+      }
+      const node = it.make();
+      node.dataset.key = it.key;
+      if (cached) {
+        if (cursor === cached.el) cursor = cursor.nextElementSibling;
+        cached.el.remove();
+      }
+      box.insertBefore(node, cursor);
+      nodeCache.set(it.key, { el: node, sig: it.sig });
+    }
     if (S.editing) {
       const ta = box.querySelector('.edit-box textarea');
-      if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+      if (ta && document.activeElement !== ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
     }
+  }
+
+  function renderNotice(n) {
+    const d = h('div', 'notice notice-' + n.kind);
+    d.append(h('span', 'notice-icon', n.kind === 'error' ? '⚠' : n.kind === 'success' ? '✓' : n.kind === 'warn' ? '📸' : n.kind === 'mod' ? '🛡' : 'ℹ'));
+    const body = h('div', 'notice-body');
+    body.append(h('div', 'notice-text', n.text), h('div', 'notice-meta', (n.kind === 'mod' || n.kind === 'warn' ? 'System' : 'Nur für dich sichtbar') + ' · ' + fmtTime(n.created)));
+    d.append(body);
+    return d;
   }
 
   function renderMessage(m, prev) {
     const u = userOf(m.author_id);
     const grouped = prev && prev.author_id === m.author_id && !m.reply && m.created - prev.created < 5 * 60_000;
-    const row = document.createElement('div');
-    row.className = 'msg' + (grouped ? '' : ' first');
+    const row = h('div', 'msg' + (grouped ? '' : ' first'));
     row.dataset.id = m.id;
     if (mentionsMe(m)) row.classList.add('mentioned');
 
     if (m.reply) {
-      const r = document.createElement('div');
-      r.className = 'reply-ref';
-      r.dataset.action = 'jump';
-      r.dataset.target = m.reply.id;
-      if (m.reply.deleted) r.innerHTML = '<span><em>Originalnachricht wurde gelöscht</em></span>';
+      const r = h('div', 'reply-ref');
+      r.dataset.action = 'jump'; r.dataset.target = m.reply.id;
+      if (m.reply.deleted) r.append(h('em', null, 'Originalnachricht wurde gelöscht'));
       else {
         const ru = userOf(m.reply.author_id);
-        r.innerHTML = `<strong>@${esc(ru.nick)}</strong><span>${esc(m.reply.content || (m.reply.attachment ? '[Bild]' : ''))}</span>`;
+        const s = h('strong', null, '@' + ru.nick); s.style.color = nickColor(ru);
+        r.append(s, h('span', null, m.reply.content || (m.reply.attachment ? '[Datei]' : '')));
       }
-      const spacer = document.createElement('div');
-      row.append(spacer, r);
+      row.append(h('div'), r);
     }
+    const gutter = h('div', 'gutter');
+    if (grouped) gutter.append(h('span', 'time', fmtTime(m.created)));
+    else { const a = avatar(u, 'big'); a.dataset.action = 'user'; a.dataset.uid = u.id; gutter.append(a); }
 
-    const gutter = document.createElement('div');
-    gutter.className = 'gutter';
-    if (grouped) {
-      const t = document.createElement('span');
-      t.className = 'time';
-      t.textContent = fmtTime(m.created);
-      gutter.append(t);
-    } else {
-      const a = avatar(u, true);
-      a.dataset.action = 'mention-user';
-      a.dataset.nick = u.nick;
-      gutter.append(a);
-    }
-
-    const content = document.createElement('div');
+    const content = h('div', 'content');
     if (!grouped) {
-      const head = document.createElement('div');
-      head.className = 'head';
-      head.innerHTML = `<span class="author" data-action="mention-user" data-nick="${esc(u.nick)}"></span><span class="stamp">${esc(fmtStamp(m.created))}</span>`;
-      head.firstChild.textContent = u.nick;
-      head.firstChild.style.color = `hsl(${(u.id * 137) % 360} 70% 70%)`;
+      const head = h('div', 'head');
+      const au = h('span', 'author', u.nick);
+      au.style.color = nickColor(u); au.dataset.action = 'user'; au.dataset.uid = u.id;
+      head.append(au);
+      if (u.owner) head.append(h('span', 'tag owner', 'OWNER'));
+      else { const r = topRole(u); if (r) { const t = h('span', 'tag', r.name); t.style.setProperty('--c', r.color); head.append(t); } }
+      head.append(h('span', 'stamp', fmtStamp(m.created)));
       content.append(head);
     }
-
     if (S.editing === m.id) {
-      const box = document.createElement('div');
-      box.className = 'edit-box';
-      const ta = document.createElement('textarea');
-      ta.rows = Math.min(10, S.editDraft.split('\n').length + 1);
-      ta.maxLength = 2000;
-      ta.value = S.editDraft;
+      const box = h('div', 'edit-box');
+      const ta = h('textarea');
+      ta.rows = Math.min(10, S.editDraft.split('\n').length + 1); ta.maxLength = 2000; ta.value = S.editDraft;
       ta.oninput = () => { S.editDraft = ta.value; };
       ta.onkeydown = (e) => {
-        if (e.key === 'Escape') { S.editing = null; renderMessages(true); el.input.focus(); }
+        if (e.key === 'Escape') { S.editing = null; renderMessages(); }
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveEdit(m); }
       };
-      const hint = document.createElement('div');
-      hint.className = 'small';
+      const hint = h('div', 'small');
       hint.innerHTML = 'Esc zum <a data-action="edit-cancel">Abbrechen</a> • Enter zum <a data-action="edit-save">Speichern</a>';
       box.append(ta, hint);
       content.append(box);
     } else if (m.content) {
-      const body = document.createElement('div');
-      body.className = 'body';
+      const body = h('div', 'body');
       body.innerHTML = md(m.content) + (m.edited ? `<span class="edited" title="${esc(fmtStamp(m.edited))}">(bearbeitet)</span>` : '');
       content.append(body);
     }
-
     if (m.attachment) {
-      const a = document.createElement('div');
-      a.className = 'attachment';
-      const img = document.createElement('img');
-      img.src = '/uploads/' + encodeURIComponent(m.attachment);
-      img.loading = 'lazy';
-      img.alt = 'Bild';
-      img.dataset.action = 'open-image';
-      a.append(img);
+      const a = h('div', 'attachment');
+      const src = '/uploads/' + encodeURIComponent(m.attachment);
+      if (isVideo(m.attachment)) {
+        const v = h('video');
+        v.src = src; v.controls = true; v.preload = 'metadata'; v.playsInline = true;
+        v.setAttribute('playsinline', ''); v.setAttribute('controlslist', 'nodownload noremoteplayback'); v.disablePictureInPicture = true;
+        a.append(v);
+      } else {
+        const img = h('img');
+        img.src = src; img.loading = 'lazy'; img.alt = 'Bild'; img.draggable = false; img.dataset.action = 'open-image';
+        a.append(img);
+      }
       content.append(a);
     }
-
     const emojis = Object.keys(m.reactions || {});
     if (emojis.length) {
-      const rs = document.createElement('div');
-      rs.className = 'reactions';
+      const rs = h('div', 'reactions');
       for (const e of emojis) {
         const users = m.reactions[e];
-        const b = document.createElement('button');
-        b.className = 'reaction' + (users.includes(S.me.id) ? ' mine' : '');
-        b.dataset.action = 'react';
-        b.dataset.emoji = e;
-        b.title = users.map((id) => userOf(id).nick).join(', ');
-        b.innerHTML = `<span>${esc(e)}</span><span class="count">${users.length}</span>`;
+        const b = h('button', 'reaction' + (users.includes(S.me.id) ? ' mine' : ''));
+        b.dataset.action = 'react'; b.dataset.emoji = e; b.title = users.map((id) => userOf(id).nick).join(', ');
+        b.append(h('span', null, e), h('span', 'count', String(users.length)));
         rs.append(b);
       }
       content.append(rs);
     }
-
-    const actions = document.createElement('div');
-    actions.className = 'actions';
-    const btn = (action, label, title) => `<button class="icon-btn" data-action="${action}" title="${title}" aria-label="${title}">${label}</button>`;
-    let html = btn('pick-reaction', '☺', 'Reagieren') + btn('reply', '↩', 'Antworten');
-    if (m.author_id === S.me.id) html += btn('edit', '✎', 'Bearbeiten');
-    if (m.author_id === S.me.id || S.me.admin) html += btn('delete', '🗑', 'Löschen');
-    actions.innerHTML = html;
-
+    const actions = h('div', 'actions');
+    const btn = (action, label, title) => { const b = h('button', 'icon-btn', label); b.dataset.action = action; b.title = title; b.setAttribute('aria-label', title); return b; };
+    actions.append(btn('pick-reaction', '☺', 'Reagieren'), btn('reply', '↩', 'Antworten'));
+    if (m.author_id === S.me.id) actions.append(btn('edit', '✎', 'Bearbeiten'));
+    if (m.author_id === S.me.id || can(P.MANAGE_MESSAGES)) actions.append(btn('delete', '🗑', 'Löschen'));
     row.append(gutter, content, actions);
     return row;
   }
-
-  function findMsg(id) { return (S.msgs.get(S.current) || []).find((x) => x.id === id); }
-
-  function startEdit(m) {
-    S.editing = m.id;
-    S.editDraft = m.content;
-    renderMessages(true);
-  }
+  const findMsg = (id) => (S.msgs.get(S.current) || []).find((x) => x.id === id);
+  function startEdit(m) { S.editing = m.id; S.editDraft = m.content; renderMessages(); }
   function saveEdit(m) {
     const text = S.editDraft.trim();
     if (text !== m.content) {
       if (!text && !m.attachment) { if (confirm('Leere Nachricht – stattdessen löschen?')) send({ op: 'delete', id: m.id }); }
       else send({ op: 'edit', id: m.id, content: text });
     }
-    S.editing = null;
-    renderMessages(true);
-    el.input.focus();
+    S.editing = null; renderMessages();
+    if (!isTouch) el.input.focus();
   }
 
-  // Klicks in der Nachrichtenliste
   el.messages.addEventListener('click', (e) => {
     const spoiler = e.target.closest('.spoiler');
     if (spoiler) { spoiler.classList.add('shown'); return; }
     const mention = e.target.closest('.mention');
-    if (mention) { insertText('@' + mention.dataset.nick + ' '); return; }
+    if (mention) { const u = [...S.users.values()].find((x) => x.nick === mention.dataset.nick); if (u) openUserPop(u.id, mention); return; }
     const t = e.target.closest('[data-action]');
-    if (!t) return;
-    const row = t.closest('.msg');
+    const row = e.target.closest('.msg');
+    if (!t) {
+      if (isTouch && row) { const open = row.classList.contains('menu-open'); closeMenus(); if (!open) row.classList.add('menu-open'); }
+      return;
+    }
     const m = row ? findMsg(Number(row.dataset.id)) : null;
     switch (t.dataset.action) {
-      case 'reply': if (m) setReply(m); break;
-      case 'edit': if (m) startEdit(m); break;
-      case 'edit-cancel': S.editing = null; renderMessages(true); break;
+      case 'reply': if (m) setReply(m); closeMenus(); break;
+      case 'edit': if (m) startEdit(m); closeMenus(); break;
+      case 'edit-cancel': S.editing = null; renderMessages(); break;
       case 'edit-save': if (m) saveEdit(m); break;
-      case 'delete':
-        if (m && (e.shiftKey || confirm('Nachricht wirklich löschen?'))) send({ op: 'delete', id: m.id });
-        break;
+      case 'delete': if (m && (e.shiftKey || confirm('Nachricht wirklich löschen?'))) send({ op: 'delete', id: m.id }); closeMenus(); break;
       case 'react': if (m) send({ op: 'react', id: m.id, emoji: t.dataset.emoji }); break;
       case 'pick-reaction': if (m) openPicker(t, m); break;
-      case 'mention-user': insertText('@' + t.dataset.nick + ' '); break;
-      case 'open-image': window.open(t.src, '_blank', 'noopener'); break;
+      case 'user': openUserPop(Number(t.dataset.uid), t); break;
+      case 'open-image': openLightbox(t.src); break;
       case 'jump': {
         const target = el.messages.querySelector(`.msg[data-id="${Number(t.dataset.target)}"]`);
-        if (target) {
-          target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-          target.classList.remove('flash');
-          void target.offsetWidth;
-          target.classList.add('flash');
-        } else toast('Nachricht ist zu weit oben – scroll hoch, um sie zu laden');
+        if (target) { target.scrollIntoView({ block: 'center', behavior: 'smooth' }); target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash'); }
+        else toast('Nachricht ist weiter oben – hochscrollen zum Laden', 'info');
         break;
       }
     }
   });
+  const closeMenus = () => el.messages.querySelectorAll('.msg.menu-open').forEach((x) => x.classList.remove('menu-open'));
 
-  // Ältere Nachrichten beim Hochscrollen
-  el.messages.addEventListener('scroll', () => {
-    if (el.messages.scrollTop > 120 || S.loadingOlder || S.done.get(S.current)) return;
+  function loadOlder() {
+    if (S.loadingOlder || S.done.get(S.current)) return;
     const list = S.msgs.get(S.current);
     if (!list || !list.length) return;
     S.loadingOlder = true;
     if (!send({ op: 'history', channel: S.current, before: list[0].id })) S.loadingOlder = false;
     setTimeout(() => { S.loadingOlder = false; }, 5000);
-  });
+  }
+  el.messages.addEventListener('scroll', () => { if (el.messages.scrollTop < 150) loadOlder(); }, { passive: true });
+
+  // Bild-Vollansicht
+  function openLightbox(src) {
+    const lb = $('lightbox');
+    $('lightboxImg').src = src;
+    lb.hidden = false;
+  }
+  $('lightbox').onclick = () => { $('lightbox').hidden = true; $('lightboxImg').removeAttribute('src'); };
 
   // Reaktions-Auswahl
   let pickerFor = null;
   function openPicker(anchor, m) {
     pickerFor = m.id;
     el.picker.replaceChildren(...S.reactions.map((emoji) => {
-      const b = document.createElement('button');
-      b.textContent = emoji;
-      b.onclick = () => { send({ op: 'react', id: pickerFor, emoji }); closePicker(); };
+      const b = h('button', null, emoji);
+      b.onclick = () => { send({ op: 'react', id: pickerFor, emoji }); closePicker(); closeMenus(); };
       return b;
     }));
     el.picker.hidden = false;
+    if (isMobile()) { el.picker.style.left = ''; el.picker.style.top = ''; return; }
     const r = anchor.getBoundingClientRect();
-    const pw = el.picker.offsetWidth;
-    const ph = el.picker.offsetHeight;
-    el.picker.style.left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.right - pw)) + 'px';
+    const pw = el.picker.offsetWidth; const ph = el.picker.offsetHeight;
+    el.picker.style.left = Math.max(8, Math.min(innerWidth - pw - 8, r.right - pw)) + 'px';
     el.picker.style.top = (r.top - ph - 6 > 8 ? r.top - ph - 6 : r.bottom + 6) + 'px';
   }
   function closePicker() { el.picker.hidden = true; pickerFor = null; }
-  document.addEventListener('mousedown', (e) => {
+
+  // ================================================================ Nutzer-Karte (Moderation per Klick)
+  function openUserPop(uid, anchor) {
+    const u = S.users.get(uid);
+    if (!u) return;
+    const pop = el.pop;
+    pop.dataset.uid = uid;
+    pop.replaceChildren();
+    const head = h('div', 'pop-head');
+    head.append(avatar(u, 'huge', true));
+    const nm = h('div', 'pop-name');
+    const n = h('strong', null, u.nick); n.style.color = nickColor(u);
+    nm.append(n, h('span', 'small', u.online ? 'Online' : 'Offline'));
+    head.append(nm);
+    pop.append(head);
+    const chips = h('div', 'pop-roles');
+    if (u.owner) chips.append(h('span', 'role-chip owner', '👑 Owner'));
+    for (const id of u.roles || []) { const r = roleById(id); if (r) { const c = h('span', 'role-chip', r.name); c.style.setProperty('--c', r.color); chips.append(c); } }
+    if (!chips.childElementCount) chips.append(h('span', 'small', 'Keine Rollen'));
+    pop.append(chips);
+    if (u.timeout_until > Date.now()) pop.append(h('div', 'pop-warn', `🔇 Im Timeout bis ${fmtTime(u.timeout_until)}`));
+
+    const acts = h('div', 'pop-actions');
+    const act = (label, fn, cls = '') => { const b = h('button', 'btn ' + cls, label); b.onclick = () => { fn(); }; acts.append(b); };
+    act('@ Erwähnen', () => { insertText('@' + u.nick + ' '); closePop(); });
+    const isMe = uid === S.me.id;
+    if (!isMe && !u.owner) {
+      if (can(P.TIMEOUT)) {
+        if (u.timeout_until > Date.now()) act('🔊 Timeout aufheben', () => cmd(`/untimeout @${u.nick}`));
+        else {
+          const sel = h('select', 'pop-select');
+          [['', '🔇 Timeout…'], ['60s', '1 Minute'], ['5m', '5 Minuten'], ['10m', '10 Minuten'], ['1h', '1 Stunde'], ['1d', '1 Tag'], ['7d', '1 Woche']]
+            .forEach(([v, t]) => { const o = h('option', null, t); o.value = v; sel.append(o); });
+          sel.onchange = () => { if (sel.value) cmd(`/timeout @${u.nick} ${sel.value}`); };
+          acts.append(sel);
+        }
+      }
+      if (can(P.BAN)) act('🔨 Bannen', () => { if (confirm(`${u.nick} wirklich bannen?`)) cmd(`/ban @${u.nick}`); }, 'btn-danger');
+    }
+    if (can(P.MANAGE_ROLES) && S.roles.length) {
+      const sel = h('select', 'pop-select');
+      const o0 = h('option', null, '🎖 Rolle geben/nehmen…'); o0.value = ''; sel.append(o0);
+      for (const r of S.roles) {
+        const has = (u.roles || []).includes(r.id);
+        const o = h('option', null, (has ? '✓ ' : '＋ ') + r.name); o.value = (has ? 'take ' : 'give ') + r.name; sel.append(o);
+      }
+      sel.onchange = () => { if (sel.value) { const [sub, name] = sel.value.split(' '); cmd(`/role ${sub} @${u.nick} ${name}`); } };
+      acts.append(sel);
+    }
+    pop.append(acts);
+    pop.hidden = false;
+    $('popBackdrop').hidden = !isMobile();
+    if (isMobile() || !anchor) { pop.style.left = ''; pop.style.top = ''; return; }
+    const r = anchor.getBoundingClientRect();
+    const pw = pop.offsetWidth; const ph = pop.offsetHeight;
+    let left = r.right + 10; if (left + pw > innerWidth - 8) left = Math.max(8, r.left - pw - 10);
+    pop.style.left = left + 'px';
+    pop.style.top = Math.max(8, Math.min(innerHeight - ph - 8, r.top - 20)) + 'px';
+  }
+  function closePop() { el.pop.hidden = true; $('popBackdrop').hidden = true; }
+  $('popBackdrop').onclick = closePop;
+  const cmd = (text) => { send({ op: 'command', text, channel: S.current }); closePop(); };
+
+  document.addEventListener('pointerdown', (e) => {
     if (!el.picker.hidden && !el.picker.contains(e.target) && !e.target.closest('[data-action="pick-reaction"]')) closePicker();
+    if (!el.pop.hidden && !el.pop.contains(e.target) && !e.target.closest('[data-action="user"], .member, .mention')) closePop();
+    if (isTouch && !e.target.closest('.msg')) closeMenus();
   });
 
-  // ------------------------------------------------------------------ Tippen-Anzeige
+  // ================================================================ Tippen-Anzeige
   function renderTyping() {
-    const now = Date.now();
-    const t = S.typing.get(S.current);
-    const names = [];
+    const now = Date.now(); const t = S.typing.get(S.current); const names = [];
     if (t) for (const [uid, exp] of t) { if (exp < now) t.delete(uid); else names.push(userOf(uid).nick); }
-    el.typing.textContent =
-      names.length === 0 ? '' :
-      names.length === 1 ? `${names[0]} schreibt…` :
-      names.length <= 3 ? `${names.join(', ')} schreiben…` : 'Mehrere Leute schreiben…';
+    el.typing.textContent = !names.length ? '' : names.length === 1 ? `${names[0]} schreibt…` : names.length <= 3 ? `${names.join(', ')} schreiben…` : 'Mehrere Leute schreiben…';
   }
-  setInterval(renderTyping, 1000);
+  setInterval(() => { renderTyping(); updateComposerState(); }, 1000);
 
-  // ------------------------------------------------------------------ Mitglieder & eigenes Profil
+  // ================================================================ Mitglieder
   function renderMembers() {
-    const all = [...S.users.values()].sort((a, b) => a.nick.localeCompare(b.nick, 'de', { sensitivity: 'base' }));
-    const on = all.filter((u) => u.online);
-    const off = all.filter((u) => !u.online);
-    const box = el.members;
-    box.replaceChildren();
-    const section = (title, users, offline) => {
-      if (!users.length) return;
-      const h = document.createElement('h3');
-      h.textContent = `${title} — ${users.length}`;
-      box.append(h);
-      for (const u of users) {
-        const row = document.createElement('div');
-        row.className = 'member' + (offline ? ' offline' : '');
-        const name = document.createElement('span');
-        name.className = 'name';
-        name.textContent = u.nick;
-        row.append(avatar(u, false, true), name);
-        if (S.me && u.id === S.me.id) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'DU'; row.append(t); }
-        row.onclick = () => { insertText('@' + u.nick + ' '); document.body.classList.remove('show-members-mobile'); };
-        box.append(row);
-      }
+    const all = [...S.users.values()].filter((u) => !u.banned).sort((a, b) => a.nick.localeCompare(b.nick, 'de', { sensitivity: 'base' }));
+    const groups = new Map();
+    const add = (key, title, color, u, order) => {
+      if (!groups.has(key)) groups.set(key, { title, color, users: [], order });
+      groups.get(key).users.push(u);
     };
-    section('Online', on, false);
-    section('Offline', off, true);
+    for (const u of all) {
+      if (!u.online) add('off', 'Offline', null, u, -2);
+      else if (u.owner) add('owner', 'Owner', '#facc15', u, 1e9);
+      else { const r = topRole(u); if (r) add('r' + r.id, r.name, r.color, u, r.position); else add('on', 'Online', null, u, -1); }
+    }
+    const frag = document.createDocumentFragment();
+    for (const g of [...groups.values()].sort((a, b) => b.order - a.order)) {
+      const t = h('h3', null, `${g.title} — ${g.users.length}`);
+      if (g.color) t.style.color = g.color;
+      frag.append(t);
+      for (const u of g.users) {
+        const row = h('div', 'member' + (u.online ? '' : ' offline'));
+        const name = h('span', 'name', u.nick); name.style.color = nickColor(u);
+        row.append(avatar(u, '', true), name);
+        if (u.owner) row.append(h('span', 'crown', '👑'));
+        if (u.timeout_until > Date.now()) row.append(h('span', 'muted', '🔇'));
+        if (S.me && u.id === S.me.id) row.append(h('span', 'you', 'DU'));
+        row.onclick = () => openUserPop(u.id, row);
+        frag.append(row);
+      }
+    }
+    el.members.replaceChildren(frag);
+    $('onlineCount').textContent = all.filter((u) => u.online).length;
   }
-
   function renderMe() {
-    $('meNick').textContent = S.me.nick + (S.me.admin ? ' (Admin)' : '');
-    $('meAvatar').replaceWith(Object.assign(avatar(S.me), { id: 'meAvatar' }));
+    const u = meUser();
+    $('meNick').textContent = u.nick;
+    $('meNick').style.color = nickColor(u);
+    $('meRole').textContent = u.owner ? '👑 Owner' : topRole(u)?.name || 'Mitglied';
+    $('meAvatar').replaceWith(Object.assign(avatar(u, '', true), { id: 'meAvatar' }));
   }
-
   const dlgNick = $('dlgNick');
-  $('btnNick').onclick = () => { $('nickInput').value = S.me ? S.me.nick : ''; dlgNick.showModal(); };
-  $('formNick').onsubmit = (e) => {
-    e.preventDefault();
-    send({ op: 'nick', nick: $('nickInput').value.trim() });
-    dlgNick.close();
-  };
-
+  $('btnNick').onclick = () => { $('nickInput').value = meUser()?.nick || ''; dlgNick.showModal(); };
+  $('formNick').onsubmit = (e) => { e.preventDefault(); send({ op: 'nick', nick: $('nickInput').value.trim() }); dlgNick.close(); };
   $('btnLogout').onclick = async () => {
     if (!confirm('Abmelden?')) return;
     try { await fetch('/logout', { method: 'POST' }); } catch {}
     location.href = '/';
   };
 
-  // Layout-Schalter
+  // ================================================================ Layout / Handy
+  const backdrop = $('backdrop');
+  function openDrawer(which) {
+    document.body.classList.toggle('show-sidebar', which === 'sidebar');
+    document.body.classList.toggle('show-members', which === 'members');
+    backdrop.hidden = !which;
+  }
+  function closeDrawers() { if (isMobile()) openDrawer(null); }
+  backdrop.onclick = () => openDrawer(null);
+  $('btnToggleSidebar').onclick = () => openDrawer(document.body.classList.contains('show-sidebar') ? null : 'sidebar');
   $('btnToggleMembers').onclick = () => {
-    if (window.matchMedia('(max-width: 800px)').matches) document.body.classList.toggle('show-members-mobile');
+    if (isMobile()) openDrawer(document.body.classList.contains('show-members') ? null : 'members');
     else { document.body.classList.toggle('hide-members'); store.set('hideMembers', document.body.classList.contains('hide-members')); }
   };
-  $('btnToggleSidebar').onclick = () => document.body.classList.toggle('show-sidebar');
   if (store.get('hideMembers', false)) document.body.classList.add('hide-members');
-  el.messages.addEventListener('click', () => document.body.classList.remove('show-sidebar', 'show-members-mobile'), true);
 
-  // ------------------------------------------------------------------ Antworten & Anhänge
+  // Wischgesten: von links -> Channels, nach links -> Mitglieder
+  let touch = null;
+  document.addEventListener('touchstart', (e) => {
+    if (!isMobile() || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touch = { x: t.clientX, y: t.clientY, time: Date.now() };
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    if (!touch || !isMobile()) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touch.x; const dy = t.clientY - touch.y;
+    const quick = Date.now() - touch.time < 600;
+    touch = null;
+    if (!quick || Math.abs(dx) < 70 || Math.abs(dy) > Math.abs(dx) * 0.6) return;
+    if (e.target.closest('textarea, input, video, .composer')) return;
+    const b = document.body.classList;
+    if (dx > 0) { if (b.contains('show-members')) openDrawer(null); else if (!b.contains('show-sidebar')) openDrawer('sidebar'); }
+    else { if (b.contains('show-sidebar')) openDrawer(null); else if (!b.contains('show-members')) openDrawer('members'); }
+  }, { passive: true });
+
+  // Kein Zoomen / Ziehen der Seite
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach((ev) => document.addEventListener(ev, (e) => e.preventDefault(), { passive: false }));
+  document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  document.addEventListener('dblclick', (e) => { if (!e.target.closest('textarea, input')) e.preventDefault(); });
+
+  // Höhe exakt an sichtbaren Bereich anpassen (Tastatur auf dem Handy)
+  function fitViewport() {
+    const vv = window.visualViewport;
+    const hgt = vv ? vv.height : innerHeight;
+    document.documentElement.style.setProperty('--app-h', hgt + 'px');
+    if (vv && vv.offsetTop) window.scrollTo(0, 0);
+  }
+  fitViewport();
+  (window.visualViewport || window).addEventListener('resize', () => { const b = isAtBottom(); fitViewport(); if (b) scrollBottom(); });
+  window.visualViewport?.addEventListener('scroll', fitViewport);
+
+  // ================================================================ Screenshot-Schutz
+  function updateWatermark() {
+    const u = meUser();
+    if (!u) return;
+    const text = `${u.nick} · ${new Date().toLocaleDateString('de-DE')} · ${S.appName}`.replace(/[<>&"']/g, '');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="220"><text x="0" y="120" transform="rotate(-24 210 110)" fill="white" font-family="Segoe UI,Arial" font-size="18" font-weight="700">${text}</text></svg>`;
+    $('watermark').style.backgroundImage = `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
+  }
+  let shieldTimer = null;
+  const shield = (on) => document.body.classList.toggle('shielded', on);
+  function screenshotAttempt() {
+    shield(true);
+    clearTimeout(shieldTimer);
+    shieldTimer = setTimeout(() => { if (document.hasFocus()) shield(false); }, 2500);
+    try { navigator.clipboard?.writeText(''); } catch {}
+    send({ op: 'screenshot' });
+  }
+  window.addEventListener('blur', () => shield(true));
+  window.addEventListener('focus', () => { clearTimeout(shieldTimer); shieldTimer = setTimeout(() => shield(false), 150); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) shield(true); else { markRead(); setTimeout(() => shield(false), 150); } });
+  document.addEventListener('keydown', (e) => {
+    const k = e.key;
+    if (k === 'PrintScreen' || (e.metaKey && e.shiftKey && ['3', '4', '5', 's', 'S'].includes(k)) || (e.ctrlKey && (k === 'p' || k === 'P'))) {
+      if (k !== 'PrintScreen') e.preventDefault();
+      screenshotAttempt();
+    }
+  });
+  document.addEventListener('keyup', (e) => { if (e.key === 'PrintScreen') screenshotAttempt(); });
+  document.addEventListener('contextmenu', (e) => { if (!e.target.closest('textarea, input')) e.preventDefault(); });
+  document.addEventListener('dragstart', (e) => { if (!e.target.closest('textarea, input')) e.preventDefault(); });
+  document.addEventListener('copy', (e) => { if (!e.target.closest?.('textarea, input')) e.preventDefault(); });
+
+  // ================================================================ Antworten & Anhänge
   function setReply(m) {
     S.replyTo = m;
     $('replyBar').hidden = !m;
     if (m) { $('replyNick').textContent = userOf(m.author_id).nick; el.input.focus(); }
   }
   $('btnCancelReply').onclick = () => setReply(null);
-
   function clearAttachment() {
-    if (S.attachment && S.attachment.url) URL.revokeObjectURL(S.attachment.url);
+    if (S.attachment?.url) URL.revokeObjectURL(S.attachment.url);
     S.attachment = null;
     $('attachBar').hidden = true;
+    $('attachPreview').replaceChildren();
     $('fileInput').value = '';
   }
   $('btnCancelAttach').onclick = clearAttachment;
 
-  // Bilder im Browser neu kodieren: entfernt Metadaten (GPS usw.) und dreht Handyfotos richtig.
   async function prepareImage(file) {
     if (file.type === 'image/gif') return file;
     const bmp = await createImageBitmap(file);
     const canvas = document.createElement('canvas');
-    canvas.width = bmp.width;
-    canvas.height = bmp.height;
-    canvas.getContext('2d').drawImage(bmp, 0, 0);
-    bmp.close && bmp.close();
+    const max = 4096; const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close?.();
     const type = file.type === 'image/png' ? 'image/png' : file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
     const blob = await new Promise((res) => canvas.toBlob(res, type, 0.9));
-    if (!blob) throw new Error('encode');
+    if (!blob) throw new Error('Bild konnte nicht gelesen werden');
     return blob;
   }
-
+  function uploadBlob(blob) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/upload');
+      xhr.setRequestHeader('Content-Type', blob.type || 'application/octet-stream');
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) $('attachStatus').textContent = `Lädt hoch… ${Math.round((e.loaded / e.total) * 100)} %`; };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch {}
+        if (xhr.status === 200 && data.id) resolve(data.id); else reject(new Error(data.error || 'Upload fehlgeschlagen'));
+      };
+      xhr.onerror = () => reject(new Error('Upload fehlgeschlagen'));
+      xhr.send(blob);
+    });
+  }
   async function uploadFile(file) {
     if (!file) return;
-    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) return toast('Nur PNG, JPG, GIF oder WEBP');
-    if (S.uploading) return toast('Warte, bis das andere Bild hochgeladen ist');
+    const video = /^video\/(mp4|webm|quicktime)$/.test(file.type);
+    if (!video && !/^image\/(png|jpeg|gif|webp)$/.test(file.type)) return toast('Nur Bilder (PNG/JPG/GIF/WEBP) oder Videos (MP4/MOV/WEBM)');
+    if (!can(P.UPLOAD)) return toast('Du darfst keine Dateien senden');
+    if (S.uploading) return toast('Warte, bis der andere Upload fertig ist');
     clearAttachment();
     S.uploading = true;
     $('attachBar').hidden = false;
     $('attachStatus').textContent = 'Wird vorbereitet…';
-    $('attachPreview').removeAttribute('src');
     try {
-      const blob = await prepareImage(file);
-      if (blob.size > S.maxUploadMb * 1024 * 1024) throw new Error(`Bild ist zu groß (max. ${S.maxUploadMb} MB)`);
+      const blob = video ? file : await prepareImage(file);
+      const max = (video ? S.maxVideoMb : S.maxUploadMb) * 1024 * 1024;
+      if (blob.size > max) throw new Error(`${video ? 'Video' : 'Bild'} ist zu groß (max. ${video ? S.maxVideoMb : S.maxUploadMb} MB)`);
       const url = URL.createObjectURL(blob);
-      $('attachPreview').src = url;
-      $('attachStatus').textContent = 'Lädt hoch…';
-      const res = await fetch('/api/upload', { method: 'POST', body: blob, headers: { 'Content-Type': blob.type || 'application/octet-stream' } });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Upload fehlgeschlagen');
-      S.attachment = { id: data.id, url };
+      const prev = video ? h('video') : h('img');
+      prev.src = url; if (video) { prev.muted = true; prev.playsInline = true; }
+      $('attachPreview').replaceChildren(prev);
+      const id = await uploadBlob(blob);
+      S.attachment = { id, url };
       $('attachStatus').textContent = 'Bereit – Enter zum Senden';
-      el.input.focus();
-    } catch (err) {
-      toast(err.message === 'encode' ? 'Bild konnte nicht gelesen werden' : err.message || 'Upload fehlgeschlagen');
-      clearAttachment();
-    } finally {
-      S.uploading = false;
-    }
+      if (!isTouch) el.input.focus();
+    } catch (err) { toast(err.message || 'Upload fehlgeschlagen'); clearAttachment(); }
+    finally { S.uploading = false; }
   }
   $('fileInput').onchange = (e) => uploadFile(e.target.files[0]);
   el.input.addEventListener('paste', (e) => {
-    const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/'));
+    const f = [...(e.clipboardData?.files || [])].find((x) => /^(image|video)\//.test(x.type));
     if (f) { e.preventDefault(); uploadFile(f); }
   });
-  document.querySelector('.chat').addEventListener('dragover', (e) => e.preventDefault());
-  document.querySelector('.chat').addEventListener('drop', (e) => {
-    e.preventDefault();
-    const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/'));
+  const chatEl = document.querySelector('.chat');
+  chatEl.addEventListener('dragover', (e) => { e.preventDefault(); chatEl.classList.add('dropping'); });
+  chatEl.addEventListener('dragleave', () => chatEl.classList.remove('dropping'));
+  chatEl.addEventListener('drop', (e) => {
+    e.preventDefault(); chatEl.classList.remove('dropping');
+    const f = [...(e.dataTransfer?.files || [])].find((x) => /^(image|video)\//.test(x.type));
     if (f) uploadFile(f);
   });
 
-  // ------------------------------------------------------------------ Eingabe
+  // ================================================================ Eingabe
   function autoGrow() {
     el.input.style.height = 'auto';
-    el.input.style.height = Math.min(el.input.scrollHeight, window.innerHeight * 0.4) + 'px';
+    el.input.style.height = Math.min(el.input.scrollHeight, innerHeight * 0.35) + 'px';
   }
-
   function insertText(text) {
     const i = el.input;
     const start = i.selectionStart ?? i.value.length;
@@ -855,125 +947,115 @@
     const pad = before && !/\s$/.test(before) ? ' ' : '';
     i.value = before + pad + text + i.value.slice(i.selectionEnd ?? start);
     const pos = (before + pad + text).length;
-    i.focus();
-    i.setSelectionRange(pos, pos);
-    autoGrow();
+    i.focus(); i.setSelectionRange(pos, pos); autoGrow();
   }
-
+  function updateComposerState() {
+    if (!S.me) return;
+    const left = timeoutLeft();
+    const locked = left > 0;
+    el.input.disabled = locked;
+    $('composer').classList.toggle('locked', locked);
+    if (locked) el.input.placeholder = `🔇 Du bist im Timeout – noch ${Math.ceil(left / 60000)} Min.`;
+    else if (el.input.placeholder.startsWith('🔇')) renderHeader();
+    $('uploadBtn').hidden = !can(P.UPLOAD);
+  }
   function submit() {
-    if (S.uploading) return toast('Bild lädt noch hoch…');
+    if (S.uploading) return toast('Upload läuft noch…', 'info');
     const content = el.input.value.trim();
     if (!content && !S.attachment) return;
     if (content.length > 2000) return toast('Maximal 2000 Zeichen');
-    const ok = send({
-      op: 'send',
-      channel: S.current,
-      content,
-      reply_to: S.replyTo ? S.replyTo.id : null,
-      attachment: S.attachment ? S.attachment.id : null,
-    });
-    if (!ok) return;
-    S.lastSent = { content, ts: Date.now() };
-    el.input.value = '';
-    autoGrow();
-    setReply(null);
-    if (S.attachment) { URL.revokeObjectURL(S.attachment.url); S.attachment = null; $('attachBar').hidden = true; $('fileInput').value = ''; }
-    closeMention();
-  }
-
-  $('composer').onsubmit = (e) => { e.preventDefault(); submit(); };
-
-  el.input.addEventListener('keydown', (e) => {
-    if (S.mention.open) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); moveMention(1); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); moveMention(-1); return; }
-      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); pickMention(S.mention.sel); return; }
-      if (e.key === 'Escape') { e.preventDefault(); closeMention(); return; }
-    }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); return; }
-    if (e.key === 'Escape') {
-      if (S.replyTo) setReply(null);
-      else if (S.attachment) clearAttachment();
+    if (content.startsWith('/') && !S.attachment) {
+      if (send({ op: 'command', text: content, channel: S.current })) { el.input.value = ''; autoGrow(); closePopup(); }
       return;
     }
+    const ok = send({ op: 'send', channel: S.current, content, reply_to: S.replyTo?.id ?? null, attachment: S.attachment?.id ?? null });
+    if (!ok) return;
+    S.lastSent = { content, ts: Date.now() };
+    el.input.value = ''; autoGrow(); setReply(null);
+    if (S.attachment) { URL.revokeObjectURL(S.attachment.url); S.attachment = null; $('attachBar').hidden = true; $('attachPreview').replaceChildren(); $('fileInput').value = ''; }
+    closePopup();
+  }
+  $('composer').onsubmit = (e) => { e.preventDefault(); submit(); };
+  el.input.addEventListener('keydown', (e) => {
+    if (S.popup.open) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); movePopup(1); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); movePopup(-1); return; }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && S.popup.mode === 'mention')) { e.preventDefault(); pickPopup(S.popup.sel); return; }
+      if (e.key === 'Escape') { e.preventDefault(); closePopup(); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isTouch) { e.preventDefault(); submit(); return; }
+    if (e.key === 'Escape') { if (S.replyTo) setReply(null); else if (S.attachment) clearAttachment(); return; }
     if (e.key === 'ArrowUp' && !el.input.value) {
       const mine = (S.msgs.get(S.current) || []).filter((m) => m.author_id === S.me.id && m.content);
       if (mine.length) { e.preventDefault(); startEdit(mine[mine.length - 1]); }
     }
   });
-
   el.input.addEventListener('input', () => {
-    autoGrow();
-    updateMention();
+    autoGrow(); updatePopup();
     const now = Date.now();
-    if (el.input.value.trim() && now - S.lastTypingSent > 3000 && S.ws && S.ws.readyState === 1) {
+    if (el.input.value.trim() && !el.input.value.startsWith('/') && now - S.lastTypingSent > 3000 && S.ws?.readyState === 1) {
       S.lastTypingSent = now;
       S.ws.send(JSON.stringify({ op: 'typing', channel: S.current }));
     }
   });
-  el.input.addEventListener('click', updateMention);
-  el.input.addEventListener('blur', () => setTimeout(closeMention, 150));
+  el.input.addEventListener('click', updatePopup);
+  el.input.addEventListener('blur', () => setTimeout(closePopup, 180));
 
-  // @-Autovervollständigung
-  function updateMention() {
+  // Autovervollständigung: /Befehle und @Erwähnungen
+  function updatePopup() {
     const pos = el.input.selectionStart;
     const before = el.input.value.slice(0, pos);
-    const match = before.match(/(^|\s)@([\p{L}\p{N}_.-]{0,32})$/u);
-    if (!match) return closeMention();
-    const q = match[2].toLowerCase();
-    const items = [];
-    for (const special of ['everyone', 'here']) if (special.startsWith(q)) items.push({ nick: special, special: true });
-    const users = [...S.users.values()]
-      .filter((u) => u.nick.toLowerCase().startsWith(q) || (q.length >= 2 && u.nick.toLowerCase().includes(q)))
-      .sort((a, b) => (b.online - a.online) || a.nick.localeCompare(b.nick));
-    items.push(...users.slice(0, 8));
-    if (!items.length) return closeMention();
-    S.mention = { open: true, items, sel: 0, start: pos - match[2].length - 1 };
-    renderMention();
+    const cm = /^\/([\p{L}\s]*)$/u.exec(before);
+    if (cm && before.split(/\s+/).length <= 3) {
+      const q = cm[1].toLowerCase().trimStart();
+      const items = S.commands.filter((c) => (!c.perm || can(c.perm)) && c.usage.slice(1).toLowerCase().startsWith(q))
+        .map((c) => ({ kind: 'cmd', label: c.usage, desc: c.desc, insert: c.usage.split(/\s[<@[#]/)[0].replace(/\s+\S*\|.*$/, '') + ' ' }));
+      if (items.length) { S.popup = { open: true, items: items.slice(0, 10), sel: 0, mode: 'cmd', start: 0 }; return renderPopup(); }
+    }
+    const mm = before.match(/(^|\s)@([\p{L}\p{N}_.-]{0,32})$/u);
+    if (mm) {
+      const q = mm[2].toLowerCase();
+      const items = [];
+      if (!before.startsWith('/')) for (const sp of ['everyone', 'here']) if (sp.startsWith(q) && can(P.MENTION_EVERYONE)) items.push({ kind: 'special', nick: sp });
+      const users = [...S.users.values()].filter((u) => !u.banned && (u.nick.toLowerCase().startsWith(q) || (q.length >= 2 && u.nick.toLowerCase().includes(q))))
+        .sort((a, b) => (b.online - a.online) || a.nick.localeCompare(b.nick));
+      items.push(...users.slice(0, 8).map((u) => ({ kind: 'user', user: u, nick: u.nick })));
+      if (items.length) { S.popup = { open: true, items, sel: 0, mode: 'mention', start: pos - mm[2].length - 1 }; return renderPopup(); }
+    }
+    closePopup();
   }
-  function renderMention() {
-    const box = el.mentionPopup;
-    box.replaceChildren(...S.mention.items.map((it, i) => {
-      const o = document.createElement('div');
-      o.className = 'opt' + (i === S.mention.sel ? ' sel' : '');
-      if (!it.special) o.append(avatar(it));
-      const n = document.createElement('span');
-      n.textContent = '@' + it.nick;
-      o.append(n);
-      if (it.special) {
-        const h = document.createElement('span');
-        h.className = 'small';
-        h.textContent = it.nick === 'everyone' ? ' – alle benachrichtigen' : ' – alle, die online sind';
-        o.append(h);
-      }
-      o.onmousedown = (e) => { e.preventDefault(); pickMention(i); };
+  function renderPopup() {
+    el.popup.replaceChildren(...S.popup.items.map((it, i) => {
+      const o = h('div', 'opt' + (i === S.popup.sel ? ' sel' : ''));
+      if (it.kind === 'cmd') { o.append(h('code', null, it.label), h('span', 'small', it.desc)); }
+      else if (it.kind === 'user') { o.append(avatar(it.user), h('span', null, '@' + it.nick)); o.lastChild.style.color = nickColor(it.user); }
+      else o.append(h('span', 'avatar sp', '@'), h('span', null, '@' + it.nick), h('span', 'small', it.nick === 'everyone' ? 'alle benachrichtigen' : 'alle, die online sind'));
+      o.onpointerdown = (e) => { e.preventDefault(); pickPopup(i); };
       return o;
     }));
-    box.hidden = false;
+    el.popup.hidden = false;
+    el.popup.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
   }
-  function moveMention(d) {
-    const n = S.mention.items.length;
-    S.mention.sel = (S.mention.sel + d + n) % n;
-    renderMention();
+  function movePopup(d) { const n = S.popup.items.length; S.popup.sel = (S.popup.sel + d + n) % n; renderPopup(); }
+  function pickPopup(i) {
+    const it = S.popup.items[i];
+    if (!it) return closePopup();
+    const v = el.input.value; const end = el.input.selectionStart;
+    if (it.kind === 'cmd') {
+      el.input.value = it.insert + v.slice(end).trimStart();
+      el.input.setSelectionRange(it.insert.length, it.insert.length);
+    } else {
+      const ins = '@' + it.nick + ' ';
+      el.input.value = v.slice(0, S.popup.start) + ins + v.slice(end);
+      const pos = S.popup.start + ins.length;
+      el.input.setSelectionRange(pos, pos);
+    }
+    closePopup(); autoGrow(); el.input.focus();
+    if (it.kind === 'cmd') updatePopup();
   }
-  function pickMention(i) {
-    const it = S.mention.items[i];
-    if (!it) return closeMention();
-    const v = el.input.value;
-    const end = el.input.selectionStart;
-    const ins = '@' + it.nick + ' ';
-    el.input.value = v.slice(0, S.mention.start) + ins + v.slice(end);
-    const pos = S.mention.start + ins.length;
-    el.input.setSelectionRange(pos, pos);
-    closeMention();
-    autoGrow();
-    el.input.focus();
-  }
-  function closeMention() {
-    S.mention.open = false;
-    el.mentionPopup.hidden = true;
-  }
+  function closePopup() { S.popup.open = false; el.popup.hidden = true; }
 
-  // ------------------------------------------------------------------ Start
+  // ================================================================ Start
+  setInterval(updateWatermark, 60_000);
   connect();
 })();
