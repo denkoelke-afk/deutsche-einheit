@@ -485,6 +485,43 @@
     return d;
   }
 
+  // Brawl-Stars-Match als Karte (nur textContent – nichts wird als HTML eingefügt)
+  function renderBrawl(e) {
+    const card = h('div', 'bs-card');
+    const tone = e.result === 'victory' || (e.trophyChange > 0) || e.rank === 1 ? 'win' : e.result === 'defeat' || e.trophyChange < 0 ? 'loss' : 'neutral';
+    card.classList.add('bs-' + tone);
+    card.append(h('div', 'bs-title', `${e.name} • #${e.tag}`));
+    const medal = e.rank === 1 ? '🥇' : e.rank === 2 ? '🥈' : e.rank === 3 ? '🥉' : e.rank != null ? '🏅' : e.result === 'victory' ? '✅' : e.result === 'defeat' ? '❌' : '➖';
+    card.append(h('div', 'bs-headline', `${medal} ${e.headline}${e.trophyChange != null ? '🏆' : ''}`));
+    const meta = [`🎮 ${e.mode}`];
+    if (e.map) meta.push(`📍 ${e.map}`);
+    if (e.duration) meta.push(`⏱ ${Math.floor(e.duration / 60)}:${String(e.duration % 60).padStart(2, '0')}`);
+    meta.push(`🕒 ${fmtTime(e.time)}`);
+    card.append(h('div', 'bs-meta', meta.join('  ·  ')));
+    if (e.groups && e.groups.length) {
+      card.append(h('div', 'bs-section', '👥 SPIELER'));
+      const ranked = e.rank != null && e.groups.length > 2;
+      e.groups.forEach((g, i) => {
+        const gl = h('div', 'bs-group');
+        const label = ranked ? `${['🥇', '🥈', '🥉'][i] || '#' + (i + 1)} ${g.label}` : g.label;
+        const head = h('div', 'bs-group-label', label);
+        if (g.players.some((p) => p.me)) head.classList.add('mine');
+        gl.append(head);
+        for (const p of g.players) {
+          const line = h('div', 'bs-player' + (p.me ? ' me' : ''));
+          line.append(h('span', 'bs-dot', '■'), h('strong', 'bs-brawler', (p.brawler || '?').toUpperCase()), h('span', null, ' · ' + p.name));
+          if (p.trophies != null) line.append(h('span', 'bs-num', ` · ${p.trophies}🏆`));
+          if (p.power != null) line.append(h('span', 'bs-num', ` · ⚡${p.power}`));
+          if (p.star) line.append(h('span', 'bs-star', ' ⭐'));
+          gl.append(line);
+        }
+        card.append(gl);
+      });
+    }
+    card.append(h('div', 'bs-footer', `Tracking: #${e.tag} • ${fmtStamp(e.time)}`));
+    return card;
+  }
+
   function renderMessage(m, prev) {
     const u = userOf(m.author_id);
     const grouped = prev && prev.author_id === m.author_id && !m.reply && m.created - prev.created < 5 * 60_000;
@@ -513,7 +550,8 @@
       const au = h('span', 'author', u.nick);
       au.style.color = nickColor(u); au.dataset.action = 'user'; au.dataset.uid = u.id;
       head.append(au);
-      if (u.owner) head.append(h('span', 'tag owner', 'OWNER'));
+      if (u.bot) head.append(h('span', 'tag bot', 'BOT'));
+      else if (u.owner) head.append(h('span', 'tag owner', 'OWNER'));
       else { const r = topRole(u); if (r) { const t = h('span', 'tag', r.name); t.style.setProperty('--c', r.color); head.append(t); } }
       head.append(h('span', 'stamp', fmtStamp(m.created)));
       content.append(head);
@@ -531,6 +569,8 @@
       hint.innerHTML = 'Esc zum <a data-action="edit-cancel">Abbrechen</a> • Enter zum <a data-action="edit-save">Speichern</a>';
       box.append(ta, hint);
       content.append(box);
+    } else if (m.embed && m.embed.type === 'brawl') {
+      content.append(renderBrawl(m.embed));
     } else if (m.content) {
       const body = h('div', 'body');
       body.innerHTML = md(m.content) + (m.edited ? `<span class="edited" title="${esc(fmtStamp(m.edited))}">(bearbeitet)</span>` : '');
@@ -781,7 +821,8 @@
       groups.get(key).users.push(u);
     };
     for (const u of all) {
-      if (!u.online) add('off', 'Offline', null, u, -2);
+      if (u.bot) add('bot', 'Bots', null, u, -0.5);
+      else if (!u.online) add('off', 'Offline', null, u, -2);
       else if (u.owner) add('owner', 'Owner', '#facc15', u, 1e9);
       else { const r = topRole(u); if (r) add('r' + r.id, r.name, r.color, u, r.position); else add('on', 'Online', null, u, -1); }
     }

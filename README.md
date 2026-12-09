@@ -33,6 +33,19 @@ Auf dem Handy: Namen antippen → Timeout / Bannen / Rolle per Knopf.
 **Uploads:** Bilder bis 8 MB, Videos (MP4/MOV/WEBM) bis 500 MB (`MAX_VIDEO_MB`). GPS-Daten werden entfernt. Profilbilder: unten links aufs eigene Bild tippen.
 
 
+## Brawl-Stars-Tracker
+
+Im Chat: `/tracker #SPIELERTAG` (postet ab jetzt jedes neue Match als Karte in diesen Channel), `/deletetracker #SPIELERTAG`, `/trackers`.
+Wer das darf: Owner und Rollen mit dem Recht `tracker` (`/role perms Mod +tracker`). Max. 30 Tracker, Abfrage jede Minute.
+
+**Einrichten (einmalig, 3 Minuten):**
+1. Auf https://developer.brawlstars.com mit deinem Supercell-ID-Account einloggen → *My Account* → *Create New Key*.
+2. Name/Beschreibung egal. Bei **Allowed IP Addresses** genau das eintragen: `45.79.218.79`
+   (das ist der kostenlose Proxy von RoyaleAPI – nötig, weil Railway keine feste IP hat).
+3. Den langen Key kopieren und in Railway unter *Variables* als `BRAWLSTARS_API_KEY` speichern.
+
+Optional: `BRAWLSTARS_API_URL` (Standard `https://bsproxy.royaleapi.dev/v1`), `TRACKER_INTERVAL_SEC` (Standard 60).
+
 ## Rate-Limits (ähnlich wie bei Discord)
 
 | Was | Limit |

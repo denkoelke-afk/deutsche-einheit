@@ -37,6 +37,9 @@ const CFG = {
   defaultChannels: list('DEFAULT_CHANNELS'),
   maxUploadMb: Number(env('MAX_UPLOAD_MB', '8')),
   maxVideoMb: Number(env('MAX_VIDEO_MB', '500')),
+  bsKey: env('BRAWLSTARS_API_KEY'),
+  bsApi: env('BRAWLSTARS_API_URL', 'https://bsproxy.royaleapi.dev/v1').replace(/\/+$/, ''),
+  bsInterval: Math.max(10, Number(env('TRACKER_INTERVAL_SEC', '60'))),
 };
 
 const problems = [];
@@ -78,6 +81,7 @@ const P = {
   MENTION_EVERYONE: 1 << 7,
   UPLOAD: 1 << 8,
   CREATE_CHANNELS: 1 << 9,
+  TRACKER: 1 << 10,
 };
 const ALL_PERMS = Object.values(P).reduce((a, b) => a | b, 0);
 // [Befehls-Name, Bit, Beschreibung]
@@ -92,6 +96,7 @@ const PERM_INFO = [
   ['whitelist', P.WHITELIST, 'Whitelist verwalten'],
   ['everyone', P.MENTION_EVERYONE, '@everyone / @here'],
   ['uploads', P.UPLOAD, 'Bilder & Videos senden'],
+  ['tracker', P.TRACKER, 'Brawl-Stars-Tracker verwalten'],
 ];
 const DEFAULT_EVERYONE = P.UPLOAD | P.MENTION_EVERYONE | P.CREATE_CHANNELS;
 
@@ -117,6 +122,9 @@ const COMMANDS = [
   { usage: '/role give @nick <rolle>', desc: 'Rolle geben', perm: P.MANAGE_ROLES },
   { usage: '/role take @nick <rolle>', desc: 'Rolle wegnehmen', perm: P.MANAGE_ROLES },
   { usage: '/role position <name> <zahl>', desc: 'Rang ändern (höher = mächtiger)', perm: P.MANAGE_ROLES },
+  { usage: '/tracker #SPIELERTAG', desc: 'Brawl-Stars-Spieler hier tracken', perm: P.TRACKER },
+  { usage: '/deletetracker #SPIELERTAG', desc: 'Brawl-Stars-Tracker entfernen', perm: P.TRACKER },
+  { usage: '/trackers', desc: 'Alle Brawl-Stars-Tracker anzeigen' },
 ];
 
 // Discord-ID -> anonymer Schlüssel (ohne APP_SECRET nicht umkehrbar)
@@ -161,12 +169,18 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS whitelist (key TEXT PRIMARY KEY, added_by INTEGER, created INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS bans (key TEXT PRIMARY KEY, user_id INTEGER, reason TEXT, by_id INTEGER, created INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS trackers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, tag TEXT NOT NULL,
+    channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '', last_battle TEXT NOT NULL DEFAULT '', created_by INTEGER, created INTEGER NOT NULL,
+    UNIQUE (tag, channel_id));
 `);
 // Spalten für ältere Datenbanken nachrüsten
 for (const sql of [
   'ALTER TABLE users ADD COLUMN timeout_until INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE channels ADD COLUMN slowmode INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE users ADD COLUMN avatar TEXT',
+  'ALTER TABLE messages ADD COLUMN embed TEXT',
 ]) {
   try { db.exec(sql); } catch { /* existiert schon */ }
 }
@@ -199,6 +213,14 @@ const Q = {
   deleteChannel: db.prepare('DELETE FROM channels WHERE id = ?'),
   channelAttachments: db.prepare('SELECT attachment FROM messages WHERE channel_id = ? AND attachment IS NOT NULL'),
 
+  insertEmbed: db.prepare('INSERT INTO messages (channel_id, author_id, content, embed, created) VALUES (?, ?, ?, ?, ?)'),
+  allTrackers: db.prepare('SELECT t.*, c.name AS channel_name FROM trackers t JOIN channels c ON c.id = t.channel_id ORDER BY t.id'),
+  trackerCount: db.prepare('SELECT COUNT(*) AS n FROM trackers'),
+  trackerByTagChannel: db.prepare('SELECT * FROM trackers WHERE tag = ? AND channel_id = ?'),
+  trackersByTag: db.prepare('SELECT * FROM trackers WHERE tag = ?'),
+  insertTracker: db.prepare('INSERT INTO trackers (tag, channel_id, name, last_battle, created_by, created) VALUES (?, ?, ?, ?, ?, ?)'),
+  setTrackerState: db.prepare('UPDATE trackers SET name = ?, last_battle = ? WHERE id = ?'),
+  deleteTracker: db.prepare('DELETE FROM trackers WHERE id = ?'),
   insertMessage: db.prepare('INSERT INTO messages (channel_id, author_id, content, reply_to, attachment, created) VALUES (?, ?, ?, ?, ?, ?)'),
   messageById: db.prepare('SELECT * FROM messages WHERE id = ?'),
   historyBefore: db.prepare('SELECT * FROM messages WHERE channel_id = ? AND id < ? ORDER BY id DESC LIMIT ?'),
@@ -284,6 +306,7 @@ const LIMITS = {
   command: new Limiter(8, 10_000),
   upload: new Limiter(5, 60_000),
   screenshot: new Limiter(1, 20_000),
+  tracker: new Limiter(5, 60_000),
   login: new Limiter(10, 60_000),
   wsConnect: new Limiter(15, 60_000),
   wsFlood: new Limiter(50, 10_000),
@@ -802,7 +825,7 @@ function userRolesMap() {
 }
 function publicUser(u, rolesMap) {
   return {
-    id: u.id, nick: u.nick, online: online.has(u.id), owner: ownerKeys.has(u.key), banned: bannedKeys.has(u.key) && !ownerKeys.has(u.key),
+    id: u.id, nick: u.nick, bot: BOT_KEYS.has(u.key), online: online.has(u.id) || BOT_KEYS.has(u.key), owner: ownerKeys.has(u.key), banned: bannedKeys.has(u.key) && !ownerKeys.has(u.key),
     roles: rolesMap ? rolesMap.get(u.id) || [] : Q.rolesOfUser.all(u.id).map((r) => r.id),
     timeout_until: u.timeout_until > Date.now() ? u.timeout_until : 0,
     avatar: u.avatar || null,
@@ -819,6 +842,7 @@ function groupReactions(rows) {
   }
   return map;
 }
+const safeJson = (t) => { try { return JSON.parse(t); } catch { return null; } };
 function serializeMessage(row, reactions) {
   let reply = null;
   if (row.reply_to) {
@@ -828,6 +852,7 @@ function serializeMessage(row, reactions) {
   return {
     id: row.id, channel_id: row.channel_id, author_id: row.author_id, content: row.content, reply_to: row.reply_to,
     reply, attachment: row.attachment, created: row.created, edited: row.edited, reactions: reactions || {},
+    embed: row.embed ? safeJson(row.embed) : null,
   };
 }
 
@@ -1215,6 +1240,39 @@ function runCommand(ws, a, text, channelId) {
     }
 
     case 'role': case 'rolle': return roleCommand(ws, a, parts, info, channelId);
+
+    case 'tracker': case 'track': {
+      if (!need(P.TRACKER)) return;
+      if (!CFG.bsKey) return err(ws, 'Tracker ist noch nicht eingerichtet: BRAWLSTARS_API_KEY fehlt in Railway');
+      const tag = normTag(parts[0]);
+      if (!tag) return err(ws, 'So geht\'s: /tracker #9CRJP0YGC');
+      const ch = Q.channelById.get(channelId || 0);
+      if (!ch) return err(ws, 'Kein Channel');
+      if (Q.trackerByTagChannel.get(tag, ch.id)) return err(ws, `#${tag} wird hier schon getrackt`);
+      if (Q.trackerCount.get().n >= 30) return err(ws, 'Maximal 30 Tracker');
+      if (limited(ws, LIMITS.tracker, a.id, 'Zu viele Tracker-Befehle')) return;
+      info(`🔎 Suche #${tag} …`);
+      addTracker(tag, ch.id, a.id).then(
+        (name) => info(`✅ ${name} (#${tag}) wird jetzt in #${ch.name} getrackt. Neue Matches erscheinen automatisch.`, 'success'),
+        (e) => err(ws, e.message),
+      );
+      return;
+    }
+    case 'deletetracker': case 'deletedtracker': case 'untrack': case 'removetracker': {
+      if (!need(P.TRACKER)) return;
+      const tag = normTag(parts[0]);
+      if (!tag) return err(ws, 'So geht\'s: /deletetracker #9CRJP0YGC');
+      const here = Q.trackerByTagChannel.get(tag, channelId || 0);
+      const rows = here ? [here] : Q.trackersByTag.all(tag);
+      if (!rows.length) return err(ws, `#${tag} wird nicht getrackt – /trackers zeigt alle`);
+      rows.forEach((r) => Q.deleteTracker.run(r.id));
+      return info(`🗑 Tracker für ${rows[0].name || ''} (#${tag}) entfernt`, 'success');
+    }
+    case 'trackers': {
+      const rows = Q.allTrackers.all();
+      if (!rows.length) return info('Keine Tracker. Neu: /tracker #SPIELERTAG');
+      return info('Brawl-Stars-Tracker:\n' + rows.map((r) => `${r.name || '?'} (#${r.tag}) → #${r.channel_name}`).join('\n'));
+    }
     default:
       return err(ws, `Unbekannter Befehl /${cmd} – /help zeigt alle`);
   }
@@ -1311,6 +1369,122 @@ function roleCommand(ws, a, parts, info, channelId) {
       return err(ws, 'Unbekannt – /role create|delete|rename|color|perms|give|take|position|list');
   }
 }
+
+// ===========================================================================
+// Brawl-Stars-Tracker
+// ===========================================================================
+const BOT_KEYS = new Set(['bot:brawl']);
+let trackerBotId = null;
+function ensureTrackerBot() {
+  let u = Q.userByKey.get('bot:brawl');
+  if (!u) {
+    const nick = Q.userByNick.get('BS-Tracker') ? 'BS-Tracker-' + crypto.randomBytes(2).toString('hex') : 'BS-Tracker';
+    Q.insertUser.run('bot:brawl', nick, Date.now());
+    u = Q.userByKey.get('bot:brawl');
+  }
+  trackerBotId = u.id;
+}
+ensureTrackerBot();
+
+function normTag(raw) {
+  const t = String(raw || '').toUpperCase().replace(/^#/, '').replace(/O/g, '0');
+  return /^[0289PYLQGRJCUV]{3,14}$/.test(t) ? t : null;
+}
+async function bsFetch(pathname) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15_000);
+  try {
+    const r = await fetch(CFG.bsApi + pathname, { headers: { Authorization: 'Bearer ' + CFG.bsKey, Accept: 'application/json' }, signal: ctrl.signal });
+    let data = null;
+    try { data = await r.json(); } catch {}
+    return { status: r.status, data };
+  } finally { clearTimeout(timer); }
+}
+function bsError(status) {
+  if (status === 404) return 'Spieler nicht gefunden – Tag prüfen';
+  if (status === 403) return 'Brawl-Stars-API lehnt den Key ab (falscher Key oder falsche IP – siehe README)';
+  if (status === 429) return 'Brawl-Stars-API: zu viele Anfragen, gleich nochmal';
+  if (status === 503) return 'Brawl Stars hat gerade Wartungspause';
+  return 'Brawl-Stars-API nicht erreichbar (' + status + ')';
+}
+const parseBattleTime = (t) => {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/.exec(t || '');
+  return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : Date.now();
+};
+const prettyMode = (m) => String(m || 'Unbekannt').replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/^./, (c) => c.toUpperCase());
+const clip = (v, n = 40) => String(v ?? '').slice(0, n);
+
+function battleEmbed(item, tag, fallbackName) {
+  const b = item.battle || {};
+  const ev = item.event || {};
+  const mapP = (p) => {
+    const br = p.brawler || (Array.isArray(p.brawlers) ? p.brawlers[0] : null) || {};
+    return { name: clip(p.name, 30), tag: clip(p.tag, 16), brawler: clip(br.name, 24), trophies: br.trophies ?? null, power: br.power ?? null,
+      me: String(p.tag || '').replace('#', '') === tag, star: !!(b.starPlayer && b.starPlayer.tag === p.tag) };
+  };
+  let groups = [];
+  if (Array.isArray(b.teams)) groups = b.teams.slice(0, 12).map((team, i) => ({ label: `TEAM ${i + 1}`, players: (team || []).slice(0, 5).map(mapP) }));
+  else if (Array.isArray(b.players)) groups = [{ label: 'SPIELER', players: b.players.slice(0, 12).map(mapP) }];
+  const me = groups.flatMap((g) => g.players).find((p) => p.me);
+  const rank = Number.isInteger(b.rank) ? b.rank : null;
+  const result = ['victory', 'defeat', 'draw'].includes(b.result) ? b.result : null;
+  const trophyChange = Number.isFinite(b.trophyChange) ? b.trophyChange : null;
+  let headline = rank != null ? `RANK ${rank}` : result === 'victory' ? 'SIEG' : result === 'defeat' ? 'NIEDERLAGE' : result === 'draw' ? 'UNENTSCHIEDEN' : 'MATCH';
+  if (trophyChange != null) headline += ` · ${trophyChange > 0 ? '+' : ''}${trophyChange}`;
+  return {
+    type: 'brawl', tag, name: me ? me.name : clip(fallbackName, 30), headline, rank, result, trophyChange,
+    mode: prettyMode(ev.mode || b.mode), map: clip(ev.map, 40), duration: Number.isFinite(b.duration) ? b.duration : null,
+    battleType: clip(b.type, 20), time: parseBattleTime(item.battleTime), groups,
+  };
+}
+function postBattle(channelId, embed) {
+  if (!trackerBotId || !Q.channelById.get(channelId)) return;
+  const text = `${embed.name} · ${embed.headline}${embed.trophyChange != null ? '🏆' : ''} · ${embed.mode}${embed.map ? ' · ' + embed.map : ''}`;
+  const info = Q.insertEmbed.run(channelId, trackerBotId, text, JSON.stringify(embed), Date.now());
+  const row = Q.messageById.get(Number(info.lastInsertRowid));
+  broadcast({ op: 'message', message: serializeMessage(row) });
+}
+async function addTracker(tag, channelId, byId) {
+  const pl = await bsFetch('/players/%23' + tag);
+  if (pl.status !== 200 || !pl.data) throw new Error(bsError(pl.status));
+  const name = clip(pl.data.name, 30) || '#' + tag;
+  const log = await bsFetch('/players/%23' + tag + '/battlelog');
+  const items = log.status === 200 && Array.isArray(log.data?.items) ? log.data.items : [];
+  if (Q.trackerByTagChannel.get(tag, channelId)) throw new Error(`#${tag} wird hier schon getrackt`);
+  Q.insertTracker.run(tag, channelId, name, items[0]?.battleTime || '', byId, Date.now());
+  if (items[0]) postBattle(channelId, battleEmbed(items[0], tag, name)); // letztes Match sofort als Vorschau
+  return name;
+}
+let trackerBusy = false;
+let trackerWarned = 0;
+async function pollTrackers() {
+  if (!CFG.bsKey || trackerBusy) return;
+  trackerBusy = true;
+  try {
+    const rows = Q.allTrackers.all();
+    const tags = [...new Set(rows.map((r) => r.tag))];
+    for (const tag of tags) {
+      let res;
+      try { res = await bsFetch('/players/%23' + tag + '/battlelog'); } catch { continue; }
+      if (res.status !== 200 || !Array.isArray(res.data?.items)) {
+        if (Date.now() - trackerWarned > 30 * 60_000) { trackerWarned = Date.now(); console.error('Tracker:', bsError(res.status)); }
+        continue;
+      }
+      const items = res.data.items;
+      for (const t of Q.trackersByTag.all(tag)) {
+        const fresh = items.filter((it) => it.battleTime && it.battleTime > t.last_battle).reverse().slice(-5);
+        if (!fresh.length) continue;
+        Q.setTrackerState.run(t.name, fresh[fresh.length - 1].battleTime, t.id);
+        if (!t.last_battle) continue; // erster Lauf: nur merken
+        for (const it of fresh) postBattle(t.channel_id, battleEmbed(it, tag, t.name));
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  } catch (e) {
+    console.error('Tracker-Fehler:', e.message);
+  } finally { trackerBusy = false; }
+}
+setInterval(pollTrackers, CFG.bsInterval * 1000).unref();
 
 // ===========================================================================
 server.listen(CFG.port, CFG.host, () => {
