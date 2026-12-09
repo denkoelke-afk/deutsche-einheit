@@ -1493,6 +1493,7 @@ if (env('DISCORD_BOT_TOKEN')) {
     hasApiKey: () => !!CFG.bsKey,
     token: env('DISCORD_BOT_TOKEN'),
     apiBase: env('DISCORD_API_URL', 'https://discord.com/api/v10'),
+    iconUrl: env('BRAWLER_ICON_URL', 'https://cdn.brawlify.com/brawlers/emoji/{id}.png'),
     interval: CFG.bsInterval,
     slots: [
       { key: 'denko', label: 'Denko', channel: env('DENKO_CHANNEL_ID', '1580293670492577812') },

@@ -48,6 +48,36 @@ module.exports = function startDiscordTracker(opts) {
     } finally { clearTimeout(t); }
   }
 
+  // ------------------------------------------------------------------ Brawler-Bilder als App-Emojis
+  const ICON_URL = (opts.iconUrl || 'https://cdn.brawlify.com/brawlers/emoji/{id}.png');
+  const emojis = new Map(); // brawlerId -> '<:b16000000:123>'
+  const emojiFail = new Map(); // brawlerId -> Zeitpunkt des letzten Fehlschlags
+  async function loadEmojis() {
+    if (!appId) return;
+    const r = await rest('GET', `/applications/${appId}/emojis`);
+    for (const e of r.data?.items || []) {
+      const m = /^b(\d+)$/.exec(e.name || '');
+      if (m) emojis.set(Number(m[1]), `<:${e.name}:${e.id}>`);
+    }
+  }
+  async function ensureEmoji(id) {
+    if (!id || !appId || emojis.has(id)) return;
+    if (Date.now() - (emojiFail.get(id) || 0) < 30 * 60_000) return;
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 10_000);
+      const img = await fetch(ICON_URL.replace('{id}', id), { signal: ctrl.signal }).finally(() => clearTimeout(t));
+      const buf = Buffer.from(await img.arrayBuffer());
+      if (!img.ok || buf.length > 250_000) throw new Error('Bild ' + img.status);
+      const r = await rest('POST', `/applications/${appId}/emojis`, { name: 'b' + id, image: 'data:image/png;base64,' + buf.toString('base64') });
+      if (r.status < 300 && r.data?.id) emojis.set(id, `<:b${id}:${r.data.id}>`);
+      else { await loadEmojis(); if (!emojis.has(id)) throw new Error('Upload ' + r.status); }
+    } catch (e) {
+      emojiFail.set(id, Date.now());
+      log('Brawler-Bild', id, 'nicht verfügbar:', e.message);
+    }
+  }
+
   // ------------------------------------------------------------------ Embeds
   const esc = (s) => String(s ?? '').replace(/([\\*_`~|])/g, '\\$1');
   const brawlerIcon = (id) => (id ? `https://cdn.brawlify.com/brawlers/borderless/${id}.png` : undefined);
@@ -66,7 +96,8 @@ module.exports = function startDiscordTracker(opts) {
       const lines = g.players.map((p) => {
         const name = isTracked(p) ? `**${esc(p.name)}**` : esc(p.name);
         const stats = [p.trophies != null ? `${p.trophies} 🏆` : null, p.power != null ? `⚡${p.power}` : null].filter(Boolean).join('  ');
-        return `${p.star ? '⭐' : '▫️'} \`${(p.brawler || '?').toUpperCase()}\`  ${name}${stats ? '  ·  ' + stats : ''}`;
+        const icon = emojis.get(p.brawlerId) || `\`${(p.brawler || '?').toUpperCase()}\``;
+        return `${icon}  ${name}${p.star ? ' ⭐' : ''}${stats ? '  ·  ' + stats : ''}`;
       });
       return { name: label, value: lines.join('\n').slice(0, 1024) || '—', inline: e.groups.length === 2 };
     });
@@ -113,6 +144,7 @@ module.exports = function startDiscordTracker(opts) {
     if (app.status === 401) throw new Error('DISCORD_BOT_TOKEN ist ungültig');
     appId = app.data?.id;
     if (!appId) throw new Error('Bot-Infos nicht abrufbar (' + app.status + ')');
+    await loadEmojis().catch(() => {});
     const guilds = new Set();
     for (const s of slots) {
       const ch = await rest('GET', `/channels/${s.channel}`);
@@ -239,6 +271,7 @@ module.exports = function startDiscordTracker(opts) {
             const sig = slot.key + '|' + it.battleTime + '|' + e.groups.flatMap((g) => g.players.map((p) => p.tag)).sort().join(',');
             if (posted.has(sig)) continue;
             posted.set(sig, Date.now());
+            for (const pl of e.groups.flatMap((g) => g.players)) await ensureEmoji(pl.brawlerId);
             const r = await rest('POST', `/channels/${slot.channel}/messages`, { embeds: [matchEmbed(e, slot, tracked)], allowed_mentions: { parse: [] } });
             if (r.status >= 300) log('Posten fehlgeschlagen:', r.status, JSON.stringify(r.data || {}).slice(0, 200));
           }
